@@ -34,6 +34,9 @@ Requires macOS 14+ and the Xcode command-line tools. No third-party dependencies
 | ⌘⇧. | Toggle hidden files |
 | ⌘K | Connect active pane via SFTP |
 | ⌘D | Bookmark the active pane's folder |
+| ⌘T | New tab in the active pane, on the same folder and connection |
+| ⌘W | Close the active pane's tab (the window when it has a single tab) |
+| ⇧⌘] / ⇧⌘[ | Next / previous tab of the active pane |
 | Esc | Cancel the running copy/move/download |
 
 On a laptop keyboard, F-keys need `fn` unless "Use F1, F2, etc. keys as standard function keys" is enabled.
@@ -51,6 +54,14 @@ connection per pane is opened and every listing/command/transfer is multiplexed 
 - Unknown host keys are accepted on first connect (`StrictHostKeyChecking=accept-new`); changed keys are rejected.
 - Listing uses GNU `find -printf`; hosts without it (macOS/BSD) fall back to `perl`.
 - Copy/move between two different hosts is staged through a local temp directory.
+
+## Tabs
+
+Each pane can hold several tabs (⌘T, or **+** in the tab bar). A tab bar appears above a pane
+once it has more than one. Each tab keeps its own folder, selection, marks, sort and history.
+A new tab on a remote pane reuses the same SSH connection; the connection closes when the last
+tab using it closes or switches elsewhere. Tabs are saved in the session, and restored remote tabs
+on the same server share one connection again.
 
 ## Saved connections and bookmarks
 
@@ -132,7 +143,6 @@ scripts/test_sshd.sh stop
 
 ## Roadmap ideas
 
-- Multiple tabs per pane
 - Search / filter in the current folder
 - Permissions (chmod) / owner editor, file info panel
 - Folder compare / sync between panes

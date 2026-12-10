@@ -16,10 +16,29 @@ struct PaneSession: Codable, Equatable, Sendable {
 }
 
 /// Both panes plus the active side, saved to `session.json` (USE-8).
+/// `left`/`right` are always the current tabs, so a session written with tabs still opens
+/// in a build without them; the tab lists are only written when a pane has more than one.
 struct AppSession: Codable, Equatable, Sendable {
     var left: PaneSession
     var right: PaneSession
     var active: Side
+    var leftTabs: [PaneSession]? = nil
+    var leftTab: Int? = nil
+    var rightTabs: [PaneSession]? = nil
+    var rightTab: Int? = nil
+
+    /// A pane's tabs, oldest session format included (one tab).
+    func tabs(_ side: Side) -> [PaneSession] {
+        let list = side == .left ? leftTabs : rightTabs
+        guard let list, !list.isEmpty else { return [side == .left ? left : right] }
+        return list
+    }
+
+    /// The current tab, clamped to the list.
+    func tabIndex(_ side: Side) -> Int {
+        let i = (side == .left ? leftTab : rightTab) ?? 0
+        return min(max(i, 0), tabs(side).count - 1)
+    }
 }
 
 extension Side: Codable {}

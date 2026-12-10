@@ -6,14 +6,30 @@ struct ContentView: View {
     @Environment(\.openWindow) private var openWindow
     @FocusState private var focus: Side?
 
+    private func side(_ side: Side) -> some View {
+        VStack(spacing: 0) {
+            if model.tabs(side).count > 1 {
+                TabBar(side: side)
+                Divider()
+            }
+            PaneView(pane: model.pane(side), focus: $focus)
+                .id(model.pane(side).id)
+        }
+        .frame(minWidth: 380)
+    }
+
+    private func refocus(_ side: Side) {
+        guard model.active == side else { return }
+        focus = nil
+        DispatchQueue.main.async { focus = side }
+    }
+
     var body: some View {
         @Bindable var model = model
         VStack(spacing: 0) {
             HSplitView {
-                PaneView(pane: model.left, focus: $focus)
-                    .frame(minWidth: 380)
-                PaneView(pane: model.right, focus: $focus)
-                    .frame(minWidth: 380)
+                side(.left)
+                side(.right)
             }
             Divider()
             FunctionBar()
@@ -22,6 +38,9 @@ struct ContentView: View {
         .onChange(of: focus) { _, new in if let new { model.active = new } }
         .onChange(of: model.active) { _, new in if focus != new { focus = new } }
         .onChange(of: model.session) { _, _ in model.saveSession() }
+        // A tab switch builds a new pane view; give it the keyboard focus.
+        .onChange(of: model.left.id) { _, _ in refocus(.left) }
+        .onChange(of: model.right.id) { _, _ in refocus(.right) }
         .quickLookPreview(Binding(get: { model.quickLook?.current },
                                   set: { url in
                                       if let url { model.quickLook?.current = url } else { model.quickLook = nil }

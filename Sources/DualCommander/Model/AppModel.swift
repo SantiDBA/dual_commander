@@ -4,8 +4,11 @@ import Observation
 
 @MainActor @Observable
 final class AppModel {
-    let left = PaneModel(side: .left)
-    let right = PaneModel(side: .right)
+    /// Each side holds one or more tabs (FEAT-1); `left`/`right` are the current ones.
+    private var tabSets: [Side: [PaneModel]] = [.left: [PaneModel(side: .left)], .right: [PaneModel(side: .right)]]
+    private var tabCurrent: [Side: Int] = [.left: 0, .right: 0]
+    var left: PaneModel { pane(.left) }
+    var right: PaneModel { pane(.right) }
     var active: Side = .left
 
     /// Live progress of the running copy/move (nil when no transfer is running).
@@ -33,7 +36,100 @@ final class AppModel {
 
     var activePane: PaneModel { pane(active) }
     var otherPane: PaneModel { pane(active.other) }
-    func pane(_ side: Side) -> PaneModel { side == .left ? left : right }
+    func pane(_ side: Side) -> PaneModel { tabs(side)[tabIndex(side)] }
+
+    // MARK: Tabs (FEAT-1)
+
+    func tabs(_ side: Side) -> [PaneModel] { tabSets[side] ?? [] }
+    func tabIndex(_ side: Side) -> Int { tabCurrent[side] ?? 0 }
+    /// Every tab on both sides, current or not.
+    var allPanes: [PaneModel] { tabs(.left) + tabs(.right) }
+
+    private func makePane(_ side: Side) -> PaneModel {
+        let p = PaneModel(side: side)
+        wire(p)
+        return p
+    }
+
+    private func wire(_ p: PaneModel) {
+        p.isProviderShared = { [weak self] provider in self?.isInUse(provider) ?? false }
+    }
+
+    /// A provider is in use while any tab shows it.
+    private func isInUse(_ provider: any FileSystemProvider) -> Bool {
+        allPanes.contains { PaneModel.same($0.provider, provider) }
+    }
+
+    /// Opens a tab after the current one, on the same folder and connection.
+    func newTab(side: Side) async {
+        let current = pane(side)
+        let tab = makePane(side)
+        let s = current.session
+        tab.applySession(sortColumn: s.sortColumn, ascending: s.ascending, showHidden: s.showHidden)
+        var list = tabs(side)
+        let i = tabIndex(side) + 1
+        list.insert(tab, at: i)
+        tabSets[side] = list
+        tabCurrent[side] = i
+        active = side
+        await tab.setProvider(current.provider, home: current.home, initialPath: current.path)
+        tab.autoRefresh = current.autoRefresh
+    }
+
+    /// Closes the current tab of a side; the last one stays. Its connection closes once no
+    /// other tab uses it (after the running jobs, which may still need it).
+    @discardableResult
+    func closeTab(side: Side) -> Bool {
+        var list = tabs(side)
+        guard list.count > 1 else { return false }
+        let i = tabIndex(side)
+        let tab = list.remove(at: i)
+        tabSets[side] = list
+        tabCurrent[side] = min(i, list.count - 1)
+        tab.detach()
+        release(tab.provider)
+        return true
+    }
+
+    /// ⌘W: closes the active pane's tab; false when it is the last one (the window closes).
+    func closeTabForShortcut() -> Bool { closeTab(side: active) }
+
+    func selectTab(side: Side, index: Int) {
+        guard tabs(side).indices.contains(index) else { return }
+        tabCurrent[side] = index
+        active = side
+        // Local tabs keep watching in the background; remote ones are re-listed when shown.
+        let p = pane(side)
+        if p.provider.isRemote { Task { await p.refreshIfIdle() } }
+    }
+
+    func nextTab() { stepTab(1) }
+    func previousTab() { stepTab(-1) }
+
+    private func stepTab(_ by: Int) {
+        let n = tabs(active).count
+        guard n > 1 else { return }
+        selectTab(side: active, index: (tabIndex(active) + by + n) % n)
+    }
+
+    /// Providers of closed tabs waiting for the running jobs to finish.
+    @ObservationIgnored private var retiredProviders: [any FileSystemProvider] = []
+
+    private func release(_ provider: any FileSystemProvider) {
+        guard !isInUse(provider) else { return }
+        if jobs.isEmpty { Task { await provider.close() } } else { retiredProviders.append(provider) }
+    }
+
+    private func closeRetiredProviders() {
+        let done = retiredProviders.filter { !isInUse($0) }
+        retiredProviders.removeAll { p in done.contains { PaneModel.same($0, p) } }
+        for p in done { Task { await p.close() } }
+    }
+
+    /// Builds the SSH provider for a connect; tests point it at the test sshd's known_hosts.
+    @ObservationIgnored var makeSSHProvider: @MainActor (SSHConnectionInfo, @escaping HostKeyTrust) -> SSHProvider = {
+        SSHProvider($0, trustHostKey: $1)
+    }
 
     /// Saved SFTP connections and folder bookmarks (passwords live in the Keychain).
     private(set) var saved = SavedState()
@@ -48,6 +144,7 @@ final class AppModel {
         self.store = store
         self.keychain = keychain
         self.launch = launch
+        for p in allPanes { wire(p) }
     }
 
     /// Launch arguments open the panes on given folders and turn the session off entirely,
@@ -58,30 +155,34 @@ final class AppModel {
         sshHosts = SSHConfigHosts.load()
         saved = store.load()
         let session = usesSession ? store.loadSession() : nil
-        if let session {
-            left.applySession(sortColumn: session.left.sortColumn, ascending: session.left.ascending,
-                              showHidden: session.left.showHidden)
-            right.applySession(sortColumn: session.right.sortColumn, ascending: session.right.ascending,
-                               showHidden: session.right.showHidden)
+        var starts: [(PaneModel, String)] = []
+        var plans: [(PaneModel, PaneRestore)] = []
+        for side in [Side.left, .right] {
+            guard let session else {
+                let path = side == .left ? launch.leftPath : launch.rightPath
+                starts.append((pane(side), path ?? Self.localStart(nil)))
+                continue
+            }
+            let entries = session.tabs(side)
+            let panes = entries.indices.map { $0 == 0 ? tabs(side)[0] : makePane(side) }
+            tabSets[side] = panes
+            tabCurrent[side] = session.tabIndex(side)
+            for (p, e) in zip(panes, entries) {
+                p.applySession(sortColumn: e.sortColumn, ascending: e.ascending, showHidden: e.showHidden)
+                let plan = RestorePlan.make(e, saved: saved.connections, sshHosts: sshHosts)
+                starts.append((p, Self.localStart(plan)))
+                plans.append((p, plan))
+            }
         }
-        let plans = session.map { s in
-            (RestorePlan.make(s.left, saved: saved.connections, sshHosts: sshHosts),
-             RestorePlan.make(s.right, saved: saved.connections, sshHosts: sshHosts))
+        await withTaskGroup(of: Void.self) { g in
+            for (p, path) in starts { g.addTask { await p.navigate(to: path, record: false) } }
         }
-        let leftStart = launch.leftPath ?? Self.localStart(plans?.0)
-        let rightStart = launch.rightPath ?? Self.localStart(plans?.1)
-        async let a: Void = left.navigate(to: leftStart, record: false)
-        async let b: Void = right.navigate(to: rightStart, record: false)
-        _ = await (a, b)
         if let session { active = session.active }
         sessionReady = true
-        left.autoRefresh = true
-        right.autoRefresh = true
-        // Remote panes reopen in the background; on failure they stay on the local home.
-        if let plans {
-            restore(.left, plans.0)
-            restore(.right, plans.1)
-        }
+        for p in allPanes { p.autoRefresh = true }
+        // Remote tabs reopen in the background, one at a time so tabs on the same server share
+        // one connection; on failure they stay on the local home.
+        for (p, plan) in plans { restore(p, plan) }
     }
 
     /// The local folder a pane opens on: the saved one if it still exists, else home.
@@ -93,15 +194,16 @@ final class AppModel {
         return NSHomeDirectory()
     }
 
-    private func restore(_ side: Side, _ plan: PaneRestore) {
+    private func restore(_ pane: PaneModel, _ plan: PaneRestore) {
         switch plan {
         case .saved(let c, let path):
             var c = c
             c.initialPath = path
-            connectSaved(side: side, c, activate: false)
+            connectSaved(pane: pane, c, activate: false, reuse: true)
         case .sshHost(let host, let path):
             run("Connecting to \(host)…", lane: .connect) { [self] in
-                try await connect(side: side, info: SSHConnectionInfo(host: host, initialPath: path), activate: false)
+                try await connect(pane: pane, info: SSHConnectionInfo(host: host, initialPath: path),
+                                  activate: false, reuse: true)
             }
         case .local, .localHome:
             break
@@ -110,7 +212,7 @@ final class AppModel {
 
     /// Panes whose SSH master is gone offer Reconnect.
     private func markLostPanes() async {
-        for p in [left, right] {
+        for p in allPanes {
             if let ssh = p.provider as? SSHProvider, await ssh.isConnectionLost { p.markConnectionLost() }
         }
     }
@@ -123,7 +225,7 @@ final class AppModel {
             try await ssh.reconnect()
             await pane.reload()
             // The other pane may show the same connection.
-            for p in [left, right] where p !== pane && p.provider.endpointID == ssh.endpointID && p.connectionLost {
+            for p in allPanes where p !== pane && p.provider.endpointID == ssh.endpointID && p.connectionLost {
                 await p.reload()
             }
         }
@@ -134,7 +236,12 @@ final class AppModel {
         for p in [left, right] where p.provider.isRemote { await p.refreshIfIdle() }
     }
 
-    var session: AppSession { AppSession(left: left.session, right: right.session, active: active) }
+    var session: AppSession {
+        var s = AppSession(left: left.session, right: right.session, active: active)
+        if tabs(.left).count > 1 { s.leftTabs = tabs(.left).map(\.session); s.leftTab = tabIndex(.left) }
+        if tabs(.right).count > 1 { s.rightTabs = tabs(.right).map(\.session); s.rightTab = tabIndex(.right) }
+        return s
+    }
 
     /// Writes the panes' state to `session.json`; a no-op before `start()` or with launch arguments.
     func saveSession() {
@@ -226,13 +333,14 @@ final class AppModel {
             }
             jobs.removeAll { $0.id == id }
             jobTasks[id] = nil
+            if jobs.isEmpty { closeRetiredProviders() }
             guard lane == .files else { startNext(lane); return }
             transfer = nil
             transferProgress = nil
             let t = touched
             touched = []
             startNext(lane)
-            let affected = [left, right].filter {
+            let affected = allPanes.filter {
                 PaneTouch.affects(t, endpoint: $0.provider.endpointID, path: $0.path)
             }
             await withTaskGroup(of: Void.self) { g in
@@ -279,24 +387,49 @@ final class AppModel {
     }
 
     func connect(side: Side, info: SSHConnectionInfo, activate: Bool = true) async throws {
+        try await connect(pane: pane(side), info: info, activate: activate)
+    }
+
+    /// Connects one tab. `reuse` (session restore) shares a live connection another tab
+    /// already has to the same endpoint instead of opening a second one.
+    func connect(pane target: PaneModel, info: SSHConnectionInfo, activate: Bool = true,
+                 reuse: Bool = false) async throws {
         try info.validate()
-        let p = SSHProvider(info, trustHostKey: { [weak self] prompt in
+        if reuse, let (shared, home) = await liveConnection(to: SSHProvider.endpointID(for: info)) {
+            await target.setProvider(shared, home: home, initialPath: info.initialPath)
+            return
+        }
+        let p = makeSSHProvider(info, { [weak self] prompt in
             await self?.askHostKey(prompt) ?? false
         })
         do {
             try await p.connect()
             let home = try await p.homeDirectory()
-            await pane(side).setProvider(p, home: home, initialPath: info.initialPath)
-            if activate { active = side }
+            guard allPanes.contains(where: { $0 === target }) else {
+                await p.close()   // the tab was closed while connecting
+                return
+            }
+            await target.setProvider(p, home: home, initialPath: info.initialPath)
+            if activate { active = target.side }
         } catch {
             await p.close()
             throw error
         }
     }
 
+    /// A tab's working SSH connection to an endpoint, with that tab's home folder.
+    private func liveConnection(to endpoint: String) async -> (SSHProvider, String)? {
+        for p in allPanes {
+            guard let ssh = p.provider as? SSHProvider, ssh.endpointID == endpoint else { continue }
+            if await !ssh.isConnectionLost { return (ssh, p.home) }
+        }
+        return nil
+    }
+
     func quickConnect(side: Side, host: String) {
+        let target = pane(side)
         run("Connecting to \(host)…", lane: .connect) { [self] in
-            try await connect(side: side, info: SSHConnectionInfo(host: host))
+            try await connect(pane: target, info: SSHConnectionInfo(host: host))
         }
     }
 
@@ -322,9 +455,13 @@ final class AppModel {
     }
 
     func connectSaved(side: Side, _ c: SavedConnection, activate: Bool = true) {
+        connectSaved(pane: pane(side), c, activate: activate)
+    }
+
+    private func connectSaved(pane target: PaneModel, _ c: SavedConnection, activate: Bool, reuse: Bool = false) {
         let password = c.hasPassword ? keychain.password(account: c.id.uuidString) : nil
         run("Connecting to \(c.name)…", lane: .connect) { [self] in
-            try await connect(side: side, info: c.info(password: password), activate: activate)
+            try await connect(pane: target, info: c.info(password: password), activate: activate, reuse: reuse)
         }
     }
 
@@ -505,7 +642,7 @@ final class AppModel {
     /// Refreshes panes showing the folder of a file the editor just saved.
     func fileSaved(_ doc: EditorDocument) {
         let dir = PathUtil.parent(doc.path)
-        for pane in [left, right]
+        for pane in allPanes
         where pane.provider.endpointID == doc.provider.endpointID && pane.path == dir {
             Task { await pane.reload() }
         }

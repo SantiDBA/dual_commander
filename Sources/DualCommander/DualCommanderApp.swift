@@ -54,8 +54,23 @@ struct DualCommanderApp: App {
             // Viewers and editors open only via F3/F4, so drop SwiftUI's "New … Window" items. An empty File
             // menu is hidden along with its Close item, so provide Close (⌘W) explicitly.
             CommandGroup(replacing: .newItem) {
-                Button("Close Window") { NSApp.keyWindow?.performClose(nil) }
-                    .keyboardShortcut("w")
+                Button("New Tab") { Task { await model.newTab(side: model.active) } }
+                    .keyboardShortcut("t")
+                // In the main window ⌘W closes the active pane's tab, and the window only
+                // when that pane has a single tab left.
+                Button("Close Tab or Window") {
+                    let window = NSApp.keyWindow
+                    let isMain = window?.identifier?.rawValue.hasPrefix("main") == true
+                    if !(isMain && model.closeTabForShortcut()) { window?.performClose(nil) }
+                }
+                .keyboardShortcut("w")
+                Divider()
+                Button("Show Next Tab") { model.nextTab() }
+                    .keyboardShortcut("]", modifiers: [.command, .shift])
+                    .disabled(model.tabs(model.active).count < 2)
+                Button("Show Previous Tab") { model.previousTab() }
+                    .keyboardShortcut("[", modifiers: [.command, .shift])
+                    .disabled(model.tabs(model.active).count < 2)
             }
         }
 

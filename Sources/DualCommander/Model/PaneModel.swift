@@ -42,6 +42,29 @@ final class PaneModel {
 
     init(side: Side) { self.side = side }
 
+    // MARK: Tabs (FEAT-1)
+
+    /// Tabs may share one provider (one SSH connection). The app answers whether a provider
+    /// is still shown by any tab, so switching this tab away never closes it under another.
+    @ObservationIgnored var isProviderShared: @MainActor (any FileSystemProvider) -> Bool = { _ in false }
+
+    /// True once the tab was closed: it stops watching and never lists again.
+    private(set) var isDetached = false
+
+    func detach() {
+        isDetached = true
+        autoRefresh = false
+        generation += 1
+    }
+
+    /// The folder name the tab bar shows.
+    var tabTitle: String { path == "/" ? "/" : (path as NSString).lastPathComponent }
+
+    /// Two providers are the same connection when they are the same object.
+    static func same(_ a: any FileSystemProvider, _ b: any FileSystemProvider) -> Bool {
+        (a as AnyObject) === (b as AnyObject)
+    }
+
     var selectedItems: [FileItem] {
         let shownMarks = items.filter { marked.contains($0.id) }
         if !shownMarks.isEmpty { return shownMarks }
@@ -67,6 +90,7 @@ final class PaneModel {
 
     func navigate(to newPath: String, select: String? = nil, keepSelection: Bool = false,
                   record: Bool = true) async {
+        guard !isDetached else { return }
         generation += 1
         let gen = generation
         isLoading = true
@@ -111,7 +135,7 @@ final class PaneModel {
 
     /// Watches the shown local folder and reloads it when its entries change. Off by
     /// default so model tests stay deterministic; the app turns it on.
-    var autoRefresh = false { didSet { updateWatcher() } }
+    var autoRefresh = false { didSet { if isDetached && autoRefresh { autoRefresh = false }; updateWatcher() } }
     private var watcher: DirectoryWatcher?
     var watchedPath: String? { watcher?.path }
 
@@ -163,7 +187,9 @@ final class PaneModel {
         let start = initialPath.flatMap { $0.isEmpty ? nil : PathUtil.resolve($0, base: home, home: home) } ?? home
         await navigate(to: start, record: false)
         if loadError != nil && start != home { await navigate(to: home, record: false) }
-        if old.endpointID != p.endpointID || old.isRemote { await old.close() }
+        if !Self.same(old, p), old.endpointID != p.endpointID || old.isRemote, !isProviderShared(old) {
+            await old.close()
+        }
     }
 
     // MARK: History
@@ -299,3 +325,6 @@ final class PaneModel {
         items = list
     }
 }
+
+/// Tabs are identified by their model object.
+extension PaneModel: Identifiable {}

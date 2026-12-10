@@ -60,3 +60,19 @@ enum ConflictPlan {
         return "\(base) \(n)\(ext)"
     }
 }
+
+/// One item an operation could not handle.
+struct OperationFailure: Identifiable {
+    let id = UUID()
+    let name: String
+    let message: String
+}
+
+/// What an operation that kept going past errors could not do, with a way to retry it.
+struct OperationReport: Identifiable {
+    let id = UUID()
+    let title: String
+    let failures: [OperationFailure]
+    let succeeded: Int
+    let retry: @MainActor () -> Void
+}

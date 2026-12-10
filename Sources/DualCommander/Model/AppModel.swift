@@ -489,19 +489,48 @@ final class AppModel {
         }
         defer { ticker.cancel() }
 
+        var failures: [OperationFailure] = []
+        var failedPlan: [(FileItem, TransferAction)] = []
         for (i, w) in work.enumerated() {
             try Task.checkCancellation()
             setStatus("\(verb) \(w.item.name) (\(i + 1)/\(work.count))")
             progress.beginItem(name: w.item.name, index: i, count: work.count)
             let dest = PathUtil.join(dir, w.name)
-            if w.replace {
-                try await dst.delete([dest], toTrash: !dst.isRemote)
+            do {
+                // A retry may find the old item already gone.
+                if w.replace, try await dst.exists(dest) {
+                    try await dst.delete([dest], toTrash: !dst.isRemote)
+                }
+                try await Transfer.run(item: w.item, size: sizes[i], from: src, to: dst,
+                                       destination: dest, move: move, progress: progress)
+            } catch {
+                if error is CancellationError || Task.isCancelled { throw CancellationError() }
+                failures.append(OperationFailure(name: w.item.name, message: error.localizedDescription))
+                failedPlan.append((w.item, w.replace ? .replace(w.name) : .write(w.name)))
             }
-            try await Transfer.run(item: w.item, size: sizes[i], from: src, to: dst,
-                                   destination: dest, move: move, progress: progress)
         }
         transfer = progress.snapshot()
+        guard !failures.isEmpty else { return }
+        report = OperationReport(title: "\(move ? "Move" : "Copy") finished with \(failures.count) error(s)",
+                                 failures: failures, succeeded: work.count - failures.count) { [weak self] in
+            self?.run("Retrying \(failedPlan.count) item(s)…") { [weak self] in
+                try await self?.performTransfer(failedPlan, from: src, to: dst, in: dir, move: move)
+            }
+        }
     }
+
+    // MARK: Operation report
+
+    /// Items that failed in the last operation that had failures; shown with Retry.
+    private(set) var report: OperationReport?
+
+    func retryFailed() {
+        guard let r = report else { return }
+        report = nil
+        r.retry()
+    }
+
+    func dismissReport() { report = nil }
 
     // MARK: Marks
 
@@ -546,8 +575,36 @@ final class AppModel {
         let prov = activePane.provider
         deleteCandidates = []
         run("Deleting \(items.count) item(s)…") { [self] in
-            touched += PaneTouch.removal(items.map(\.path), on: prov.endpointID)
-            try await prov.delete(items.map(\.path), toTrash: toTrash && !prov.isRemote)
+            try await performDelete(items, on: prov, toTrash: toTrash && !prov.isRemote)
+        }
+    }
+
+    /// Deletes path by path so one failure does not stop the rest. Remote deletes try one
+    /// batch first and go path by path only when it fails, to find out which ones failed.
+    private func performDelete(_ items: [FileItem], on prov: any FileSystemProvider, toTrash: Bool) async throws {
+        touched += PaneTouch.removal(items.map(\.path), on: prov.endpointID)
+        if prov.isRemote, items.count > 1 {
+            do { try await prov.delete(items.map(\.path), toTrash: false); return }
+            catch { if error is CancellationError || Task.isCancelled { throw CancellationError() } }
+        }
+        var failures: [OperationFailure] = [], failed: [FileItem] = []
+        for (i, item) in items.enumerated() {
+            try Task.checkCancellation()
+            setStatus("Deleting \(item.name) (\(i + 1)/\(items.count))")
+            do {
+                try await prov.delete([item.path], toTrash: toTrash)
+            } catch {
+                if error is CancellationError || Task.isCancelled { throw CancellationError() }
+                failures.append(OperationFailure(name: item.name, message: error.localizedDescription))
+                failed.append(item)
+            }
+        }
+        guard !failures.isEmpty else { return }
+        report = OperationReport(title: "Delete finished with \(failures.count) error(s)",
+                                 failures: failures, succeeded: items.count - failures.count) { [weak self] in
+            self?.run("Retrying delete of \(failed.count) item(s)…") { [weak self] in
+                try await self?.performDelete(failed, on: prov, toTrash: toTrash)
+            }
         }
     }
 

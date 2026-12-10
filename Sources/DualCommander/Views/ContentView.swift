@@ -64,6 +64,9 @@ struct ContentView: View {
                              set: { if $0 == nil { model.answerConflict(nil) } })) { q in
             ConflictSheet(question: q) { model.answerConflict($0) }
         }
+        .sheet(item: Binding(get: { model.report }, set: { if $0 == nil { model.dismissReport() } })) { r in
+            ReportSheet(report: r, retry: { model.retryFailed() }, close: { model.dismissReport() })
+        }
         .alert("Open a file that can run code?", isPresented: Binding(
             get: { model.riskyOpen != nil },
             set: { if !$0 { model.riskyOpen = nil } })) {

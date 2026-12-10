@@ -58,3 +58,31 @@ struct ConflictSheet: View {
         }
     }
 }
+
+/// Lists what an operation could not do, with Retry Failed.
+struct ReportSheet: View {
+    let report: OperationReport
+    let retry: () -> Void
+    let close: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(report.title).font(.headline)
+            Text("\(report.succeeded) item(s) done.").foregroundStyle(.secondary)
+            List(report.failures) { f in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(f.name).fontWeight(.medium)
+                    Text(f.message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+            }
+            .frame(minHeight: 120, maxHeight: 300)
+            HStack {
+                Spacer()
+                Button("Close", action: close).keyboardShortcut(.cancelAction)
+                Button("Retry Failed", action: retry).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 480)
+    }
+}

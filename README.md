@@ -31,6 +31,7 @@ Requires macOS 14+ and the Xcode command-line tools. No third-party dependencies
 | ⌘R | Refresh |
 | ⌘⇧. | Toggle hidden files |
 | ⌘K | Connect active pane via SFTP |
+| ⌘D | Bookmark the active pane's folder |
 | Esc | Cancel the running copy/move/download |
 
 On a laptop keyboard, F-keys need `fn` unless "Use F1, F2, etc. keys as standard function keys" is enabled.
@@ -41,10 +42,20 @@ Remote panes use the system OpenSSH client (`/usr/bin/ssh`, `/usr/bin/sftp`), so
 `~/.ssh/config` aliases, keys, ssh-agent, ProxyJump etc. all work. One ControlMaster
 connection per pane is opened and every listing/command/transfer is multiplexed over it.
 
-- Auth: keys/agent by default; an optional password is passed to the master via `SSH_ASKPASS` and kept only in memory.
+- Auth: keys/agent by default; an optional password is passed to the master via `SSH_ASKPASS`; it stays in memory only, unless you choose to remember it in the Keychain for a saved connection.
 - Unknown host keys are accepted on first connect (`StrictHostKeyChecking=accept-new`); changed keys are rejected.
 - Listing uses GNU `find -printf`; hosts without it (macOS/BSD) fall back to `perl`.
 - Copy/move between two different hosts is staged through a local temp directory.
+
+## Saved connections and bookmarks
+
+Each pane's source menu (the title button in the pane header) lists bookmarks for the current location, saved connections, `~/.ssh/config` hosts, and a Remove submenu.
+
+- Save a connection by turning on "Save connection" in the SFTP connect sheet (⌘K) and giving it a name. It is saved only after the connection succeeds, so typos never reach the menu. Saving the same user@host:port again updates the existing entry.
+- "Remember password in Keychain" stores the password as a generic-password item (service `local.dualcommander`, one per connection). The password is never written to disk by the app.
+- Bookmark This Folder (⌘D) bookmarks the active pane's folder. Bookmarks belong to one endpoint (local disk, or one user@host:port), so a pane only shows the bookmarks of where it is connected.
+- Remove › … deletes a bookmark or a saved connection; removing a connection also deletes its Keychain item.
+- Everything is stored in `~/Library/Application Support/DualCommander/connections.json`. If that file is unreadable, the app starts empty and moves the file aside to `connections.json.bad`.
 
 ## Transfer progress and cancel
 
@@ -91,6 +102,7 @@ scripts/test_sshd.sh stop
 - `Model/LocalProvider.swift` — FileManager-backed local disk
 - `Model/FileDocumentLoader.swift` — viewer helpers: text/binary classification, decoding, hex dump, capped local read; `TextFormat` (encoding round-trip for the editor)
 - `Model/EditorDocument.swift` — F4 document: load rules, dirty tracking, save with changed-on-disk check
+- `Model/ConnectionStore.swift` — saved connections + bookmarks (`connections.json`), `KeychainStore` for remembered passwords
 - `Model/SSHProvider.swift` — SSH/SFTP provider (actor), process runner, `~/.ssh/config` host list
 - `Model/PaneModel.swift`, `Model/AppModel.swift` — pane state and file operations
 - `Views/` — SwiftUI panes, function bar, SFTP connect sheet, `ViewerView` (F3 window), `EditorView` (F4 window, close guard)
@@ -110,7 +122,6 @@ scripts/test_sshd.sh stop
 - Multiple tabs per pane
 - Search / filter in the current folder
 - Permissions (chmod) / owner editor, file info panel
-- Bookmarks / favorite locations, saved SSH connections
 - Folder compare / sync between panes
 - Directory size calculation
 - Spanish localization

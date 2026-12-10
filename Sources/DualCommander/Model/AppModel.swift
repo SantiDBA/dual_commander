@@ -17,11 +17,9 @@ final class AppModel {
     let right = PaneModel(side: .right)
     var active: Side = .left
 
-    private(set) var busyMessage: String?
     /// Live progress of the running copy/move (nil when no transfer is running).
     private(set) var transfer: TransferSnapshot?
     private var transferProgress: TransferProgress?
-    private var currentTask: Task<Void, Never>?
     var errorMessage: String?
     private(set) var sshHosts: [String] = []
     /// Files open in F3 viewer windows, keyed by the window's value.
@@ -40,7 +38,6 @@ final class AppModel {
     var showOverwriteConfirm = false
     private(set) var pendingTransfer: PendingTransfer?
 
-    var isBusy: Bool { busyMessage != nil }
     var activePane: PaneModel { pane(active) }
     var otherPane: PaneModel { pane(active.other) }
     func pane(_ side: Side) -> PaneModel { side == .left ? left : right }
@@ -65,26 +62,78 @@ final class AppModel {
 
     func switchPane() { active = active.other }
 
-    /// Cancels the running operation (transfer, download, connect…).
-    func cancelCurrentOperation() {
-        answerHostKey(false)
-        guard let task = currentTask else { return }
-        busyMessage = "Cancelling…"
-        transferProgress?.cancel()
-        task.cancel()
+    // MARK: Jobs
+
+    /// File operations run one at a time, in order (`files`); connects run beside them
+    /// (`connect`) so a long copy never blocks opening a server.
+    enum JobLane { case files, connect }
+
+    struct Job: Identifiable {
+        let id = UUID()
+        let lane: JobLane
+        var message: String
+        var isRunning = false
     }
 
-    /// Folders the running operation changed; it records them before acting so a failed or
+    /// Running and queued jobs, oldest first.
+    private(set) var jobs: [Job] = []
+    private var jobOps: [UUID: @MainActor () async throws -> Void] = [:]
+    private var jobTasks: [UUID: Task<Void, Never>] = [:]
+
+    var queuedJobs: [Job] { jobs.filter { !$0.isRunning } }
+    /// The job the function bar shows: the running file job, else a running connect.
+    var runningJob: Job? { jobs.first { $0.isRunning && $0.lane == .files } ?? jobs.first(where: \.isRunning) }
+    var busyMessage: String? { runningJob?.message }
+    var isBusy: Bool { runningJob != nil }
+
+    /// Updates the status line of the running file job.
+    private func setStatus(_ message: String) {
+        if let i = jobs.firstIndex(where: { $0.isRunning && $0.lane == .files }) { jobs[i].message = message }
+    }
+
+    /// Cancels a queued job (never runs) or the running one (stops it; the next one starts).
+    func cancelJob(_ id: UUID) {
+        guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
+        guard jobs[i].isRunning else {
+            jobs.remove(at: i)
+            jobOps[id] = nil
+            return
+        }
+        jobs[i].message = "Cancelling…"
+        if jobs[i].lane == .files { transferProgress?.cancel() } else { answerHostKey(false) }
+        jobTasks[id]?.cancel()
+    }
+
+    /// Cancels the running operation (transfer, download, connect…); Esc in the function bar.
+    func cancelCurrentOperation() {
+        answerHostKey(false)
+        if let job = runningJob { cancelJob(job.id) }
+    }
+
+    /// Folders the running file job changed; it records them before acting so a failed or
     /// cancelled operation still refreshes what it may have partly changed.
     private var touched: [PaneTouch] = []
 
-    /// Runs an operation with a busy indicator, reports errors, then reloads only the panes
-    /// showing a folder the operation touched.
-    private func run(_ message: String, _ op: @escaping @MainActor () async throws -> Void) {
-        guard !isBusy else { return }
-        busyMessage = message
-        touched = []
-        currentTask = Task {
+    /// Queues an operation. Errors are reported; afterwards only the panes showing a folder
+    /// the operation touched reload.
+    @discardableResult
+    func enqueue(_ message: String, lane: JobLane = .files,
+                 _ op: @escaping @MainActor () async throws -> Void) -> UUID {
+        let job = Job(lane: lane, message: message)
+        jobs.append(job)
+        jobOps[job.id] = op
+        startNext(lane)
+        return job.id
+    }
+
+    private func startNext(_ lane: JobLane) {
+        guard !jobs.contains(where: { $0.lane == lane && $0.isRunning }),
+              let i = jobs.firstIndex(where: { $0.lane == lane }),
+              let op = jobOps.removeValue(forKey: jobs[i].id) else { return }
+        jobs[i].isRunning = true
+        let id = jobs[i].id
+        if lane == .files { touched = [] }
+        jobTasks[id] = Task {
             do {
                 try await op()
             } catch is CancellationError {
@@ -92,18 +141,25 @@ final class AppModel {
             } catch {
                 errorMessage = error.localizedDescription
             }
-            busyMessage = nil
+            jobs.removeAll { $0.id == id }
+            jobTasks[id] = nil
+            guard lane == .files else { startNext(lane); return }
             transfer = nil
             transferProgress = nil
-            currentTask = nil
-            let affected = [left, right].filter {
-                PaneTouch.affects(touched, endpoint: $0.provider.endpointID, path: $0.path)
-            }
+            let t = touched
             touched = []
+            startNext(lane)
+            let affected = [left, right].filter {
+                PaneTouch.affects(t, endpoint: $0.provider.endpointID, path: $0.path)
+            }
             await withTaskGroup(of: Void.self) { g in
                 for pane in affected { g.addTask { await pane.reload() } }
             }
         }
+    }
+
+    private func run(_ message: String, lane: JobLane = .files, _ op: @escaping @MainActor () async throws -> Void) {
+        enqueue(message, lane: lane, op)
     }
 
     // MARK: Connections
@@ -155,7 +211,7 @@ final class AppModel {
     }
 
     func quickConnect(side: Side, host: String) {
-        run("Connecting to \(host)…") { [self] in
+        run("Connecting to \(host)…", lane: .connect) { [self] in
             try await connect(side: side, info: SSHConnectionInfo(host: host))
         }
     }
@@ -181,7 +237,7 @@ final class AppModel {
 
     func connectSaved(side: Side, _ c: SavedConnection) {
         let password = c.hasPassword ? keychain.password(account: c.id.uuidString) : nil
-        run("Connecting to \(c.name)…") { [self] in
+        run("Connecting to \(c.name)…", lane: .connect) { [self] in
             try await connect(side: side, info: c.info(password: password))
         }
     }
@@ -391,7 +447,7 @@ final class AppModel {
                                       destinationDir: pt.destinationDir, move: pt.move,
                                       replaced: replace ? pt.conflicts : [])
 
-        busyMessage = "Calculating size…"
+        setStatus("Calculating size…")
         let sizes = try await Transfer.sizes(of: items, in: pt.source)
 
         let progress = TransferProgress()
@@ -408,7 +464,7 @@ final class AppModel {
 
         for (i, item) in items.enumerated() {
             try Task.checkCancellation()
-            busyMessage = "\(verb) \(item.name) (\(i + 1)/\(items.count))"
+            setStatus("\(verb) \(item.name) (\(i + 1)/\(items.count))")
             progress.beginItem(name: item.name, index: i, count: items.count)
             let dest = PathUtil.join(pt.destinationDir, item.name)
             if replace && pt.conflicts.contains(item.name) {
@@ -440,7 +496,7 @@ final class AppModel {
 
     func requestDelete() {
         let items = activePane.selectedItems
-        guard !items.isEmpty, !isBusy else { return }
+        guard !items.isEmpty else { return }
         deleteCandidates = items
         showDeleteConfirm = true
     }
@@ -471,7 +527,6 @@ final class AppModel {
     // MARK: New folder / Rename
 
     func requestMkdir() {
-        guard !isBusy else { return }
         promptText = ""
         showMkdir = true
     }
@@ -489,7 +544,7 @@ final class AppModel {
     }
 
     func requestRename() {
-        guard !isBusy, let item = activePane.selectedItems.first, activePane.selectedItems.count == 1 else { return }
+        guard let item = activePane.selectedItems.first, activePane.selectedItems.count == 1 else { return }
         renameTarget = item
         promptText = item.name
         showRename = true

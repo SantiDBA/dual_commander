@@ -104,8 +104,18 @@ struct FunctionBar: View {
                 key("F7", "New Folder") { model.requestMkdir() }
                 key("F8", "Delete") { model.requestDelete() }
             }
-            .disabled(model.isBusy)
             Spacer()
+            if !model.queuedJobs.isEmpty {
+                Menu("\(model.queuedJobs.count) queued") {
+                    ForEach(model.queuedJobs) { job in
+                        Button("Cancel “\(job.message)”") { model.cancelJob(job.id) }
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .font(.caption)
+                .help("Operations waiting for the current one to finish")
+            }
             if let t = model.transfer {
                 VStack(alignment: .trailing, spacing: 1) {
                     Text(model.busyMessage ?? t.name).font(.caption).lineLimit(1).truncationMode(.middle)

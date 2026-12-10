@@ -27,8 +27,12 @@ actor SSHProvider: FileSystemProvider {
     nonisolated let title: String
     nonisolated let isRemote = true
 
-    private let controlPath: String
-    private let workDir: URL
+    /// Private 0700 directory holding the ControlMaster socket, askpass helper and logs.
+    nonisolated let controlDirectory: URL
+    nonisolated let controlPath: String
+    private var workDir: URL { controlDirectory }
+    /// True once `controlDirectory` was created or verified as ours (so close() may remove it).
+    private var ownsControlDirectory = false
     private var master: Process?
     private var connecting: Task<Void, Error>?
 
@@ -39,14 +43,37 @@ actor SSHProvider: FileSystemProvider {
         "ssh://\(info.user ?? "")@\(info.host):\(info.port ?? 22)"
     }
 
-    init(_ info: SSHConnectionInfo) {
+    init(_ info: SSHConnectionInfo, controlDirectory: URL? = nil) {
         self.info = info
         self.endpointID = Self.endpointID(for: info)
         self.title = info.display
-        // Unix socket paths are limited to ~104 bytes, so keep this short.
-        self.controlPath = "/tmp/dcmd-\(UUID().uuidString.prefix(8)).sock"
-        self.workDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("DualCommander-ssh-\(UUID().uuidString)")
+        self.controlDirectory = controlDirectory ?? Self.makeControlDirectoryURL()
+        self.controlPath = self.controlDirectory.appendingPathComponent("m.sock").path
+    }
+
+    /// `$TMPDIR/dcmd-<8hex>` — the per-user temp dir, not the shared `/tmp`. Unix socket paths
+    /// are limited to 104 bytes; an unusually long `$TMPDIR` falls back to a uid-named `/tmp` dir
+    /// (still verified as owner-only before use).
+    nonisolated static func makeControlDirectoryURL() -> URL {
+        let tag = UUID().uuidString.prefix(8).lowercased()
+        let d = FileManager.default.temporaryDirectory.appendingPathComponent("dcmd-\(tag)")
+        if d.appendingPathComponent("m.sock").path.utf8.count < 100 { return d }
+        return URL(fileURLWithPath: "/tmp/dcmd-\(getuid())-\(tag)")
+    }
+
+    /// Creates the control directory 0700, or accepts an existing one only when it is a real
+    /// directory owned by this user with no group/other access.
+    private func prepareControlDirectory() throws {
+        let path = controlDirectory.path
+        if mkdir(path, 0o700) != 0 && errno != EEXIST {
+            throw AppError("Cannot create \(path): \(String(cString: strerror(errno)))")
+        }
+        var st = stat()
+        guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR, st.st_uid == getuid(),
+              st.st_mode & 0o077 == 0 else {
+            throw AppError("Refusing to use \(path) for the SSH connection: it is unsafe (not a private directory owned by you).")
+        }
+        ownsControlDirectory = true
     }
 
     // MARK: Connection
@@ -80,8 +107,7 @@ actor SSHProvider: FileSystemProvider {
 
     private func startMaster() async throws {
         let fm = FileManager.default
-        try fm.createDirectory(at: workDir, withIntermediateDirectories: true,
-                               attributes: [.posixPermissions: 0o700])
+        try prepareControlDirectory()
         try? fm.removeItem(atPath: controlPath)
 
         var args = baseOptions + ["-o", "ControlMaster=yes", "-o", "ControlPersist=no", "-N"]
@@ -147,8 +173,10 @@ actor SSHProvider: FileSystemProvider {
             SSHMasterRegistry.shared.remove(m)
         }
         master = nil
-        try? FileManager.default.removeItem(atPath: controlPath)
-        try? FileManager.default.removeItem(at: workDir)
+        if ownsControlDirectory {
+            try? FileManager.default.removeItem(at: controlDirectory)
+            ownsControlDirectory = false
+        }
     }
 
     // MARK: Command helpers
@@ -268,9 +296,15 @@ actor SSHProvider: FileSystemProvider {
 
     /// Remote `cp -Rp`. Cancelling the task kills the remote `cp` (its PID is
     /// written to a pidfile) instead of leaving it running on the server.
+    /// The pidfile comes from remote `mktemp` (created exclusively, 0600, unpredictable name), so
+    /// another user cannot plant a file or symlink at it beforehand or swap it (sticky `/tmp`).
     func copyWithin(_ from: String, to: String) async throws {
-        let pidfile = "/tmp/dcmd-\(UUID().uuidString.prefix(12)).pid"
-        let script = "echo $$ > \(sq(pidfile)); exec cp -Rp \(sq(from)) \(sq(to))"
+        let made = try await checked("umask 077; mktemp \"${TMPDIR:-/tmp}/dcmd.XXXXXXXXXX\"")
+        let pidfile = made.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard pidfile.hasPrefix("/"), !PathUtil.hasControlCharacters(pidfile) else {
+            throw AppError("Remote mktemp returned an unexpected path")
+        }
+        let script = "echo $$ > \(sq(pidfile)) || exit 1; exec cp -Rp \(sq(from)) \(sq(to))"
         do {
             try await checked("sh -c \(sq(script))")
             _ = try? await runRemote("rm -f \(sq(pidfile))")

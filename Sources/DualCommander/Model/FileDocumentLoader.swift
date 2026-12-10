@@ -81,3 +81,42 @@ enum FileDocumentLoader {
         return data.count > maxBytes ? (data.prefix(maxBytes), true) : (data, false)
     }
 }
+
+/// How a text file's bytes were encoded, so the editor can write it back the same way.
+enum TextFormat: Equatable {
+    case utf8(bom: Bool)
+    case utf16LE
+    case utf16BE
+    case latin1
+
+    var displayName: String {
+        switch self {
+        case .utf8(let bom): bom ? "UTF-8 (BOM)" : "UTF-8"
+        case .utf16LE: "UTF-16 LE"
+        case .utf16BE: "UTF-16 BE"
+        case .latin1: "ISO Latin-1"
+        }
+    }
+
+    /// Decodes a whole file (not a prefix) with the same rules as `FileDocumentLoader.classify`.
+    /// nil means the bytes are binary.
+    static func decode(_ data: Data) -> (String, TextFormat)? {
+        guard case let .text(s, enc) = FileDocumentLoader.classify(data) else { return nil }
+        let b = [UInt8](data.prefix(3))
+        switch enc {
+        case .utf16: return (s, b.first == 0xFE ? .utf16BE : .utf16LE)
+        case .isoLatin1: return (s, .latin1)
+        default: return (s, .utf8(bom: b == [0xEF, 0xBB, 0xBF]))
+        }
+    }
+
+    /// nil when `text` has characters this encoding cannot represent (only possible for Latin-1).
+    func encode(_ text: String) -> Data? {
+        switch self {
+        case .utf8(let bom): return (bom ? Data([0xEF, 0xBB, 0xBF]) : Data()) + Data(text.utf8)
+        case .utf16LE: return text.data(using: .utf16LittleEndian).map { Data([0xFF, 0xFE]) + $0 }
+        case .utf16BE: return text.data(using: .utf16BigEndian).map { Data([0xFE, 0xFF]) + $0 }
+        case .latin1: return text.data(using: .isoLatin1, allowLossyConversion: false)
+        }
+    }
+}

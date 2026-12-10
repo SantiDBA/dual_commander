@@ -20,6 +20,7 @@ struct ContentView: View {
         .frame(minWidth: 820, minHeight: 480)
         .onChange(of: focus) { _, new in if let new { model.active = new } }
         .onChange(of: model.active) { _, new in if focus != new { focus = new } }
+        .onChange(of: model.session) { _, _ in model.saveSession() }
         .task {
             await model.start()
             focus = .left

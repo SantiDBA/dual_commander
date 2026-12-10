@@ -1,0 +1,62 @@
+import Foundation
+
+/// The table column a pane is sorted by.
+enum SortColumn: String, Codable, Sendable {
+    case name, size, modified, permissions
+}
+
+/// What one pane showed when the app last ran.
+struct PaneSession: Codable, Equatable, Sendable {
+    var path: String
+    /// `"local"` or the provider's `endpointID`.
+    var endpoint: String
+    var sortColumn: SortColumn
+    var ascending: Bool
+    var showHidden: Bool
+}
+
+/// Both panes plus the active side, saved to `session.json` (USE-8).
+struct AppSession: Codable, Equatable, Sendable {
+    var left: PaneSession
+    var right: PaneSession
+    var active: Side
+}
+
+extension Side: Codable {}
+
+/// How a pane is reopened from its saved state.
+enum PaneRestore: Equatable {
+    case local(String)
+    /// Back to the local home: the endpoint is no longer known.
+    case localHome
+    case saved(SavedConnection, String)
+    /// A `~/.ssh/config` host alias.
+    case sshHost(String, String)
+}
+
+enum RestorePlan {
+    /// Only endpoints the user can reconnect to without typing anything are reopened: saved
+    /// connections and `~/.ssh/config` hosts. Ad-hoc connections fall back to the local home.
+    static func make(_ p: PaneSession, saved: [SavedConnection], sshHosts: [String]) -> PaneRestore {
+        if p.endpoint == "local" { return .local(p.path) }
+        if let c = saved.first(where: { $0.endpointID == p.endpoint }) { return .saved(c, p.path) }
+        if let host = sshHosts.first(where: { SSHProvider.endpointID(for: SSHConnectionInfo(host: $0)) == p.endpoint }) {
+            return .sshHost(host, p.path)
+        }
+        return .localHome
+    }
+}
+
+extension ConnectionStore {
+    var sessionFile: URL { directory.appendingPathComponent("session.json") }
+
+    /// nil when missing or unreadable (a session is a convenience, never an error).
+    func loadSession() -> AppSession? {
+        guard let data = FileManager.default.contents(atPath: sessionFile.path) else { return nil }
+        return try? JSONDecoder().decode(AppSession.self, from: data)
+    }
+
+    func saveSession(_ s: AppSession) throws {
+        try writePrivate(JSONEncoder().encode(s), to: sessionFile)
+    }
+}

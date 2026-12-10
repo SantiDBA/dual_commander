@@ -90,15 +90,19 @@ struct ConnectionStore {
     }
 
     func save(_ state: SavedState) throws {
-        // Host names, users and paths are private: owner-only directory and file.
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try writePrivate(enc.encode(state), to: file)
+    }
+
+    /// Host names, users and paths are private: owner-only directory (0700) and file (0600).
+    func writePrivate(_ data: Data, to url: URL) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true,
                                attributes: [.posixPermissions: 0o700])
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try enc.encode(state).write(to: file, options: .atomic)
-        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        try data.write(to: url, options: .atomic)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 }
 

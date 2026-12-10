@@ -218,6 +218,33 @@ final class PaneModel {
 
     // MARK: Sorting
 
+    // MARK: Session (USE-8)
+
+    var session: PaneSession {
+        let first = sortOrder.first
+        let column: SortColumn
+        switch first?.keyPath {
+        case \FileItem.size: column = .size
+        case \FileItem.modified: column = .modified
+        case \FileItem.permissions: column = .permissions
+        default: column = .name
+        }
+        return PaneSession(path: PathUtil.normalize(path), endpoint: provider.endpointID, sortColumn: column,
+                           ascending: first?.order != .reverse, showHidden: showHidden)
+    }
+
+    /// Restores the sort and hidden-file settings (the path is restored by navigating).
+    func applySession(sortColumn: SortColumn, ascending: Bool, showHidden: Bool) {
+        let order: SortOrder = ascending ? .forward : .reverse
+        switch sortColumn {
+        case .name: sortOrder = [KeyPathComparator(\FileItem.name, comparator: .localizedStandard, order: order)]
+        case .size: sortOrder = [KeyPathComparator(\FileItem.size, order: order)]
+        case .modified: sortOrder = [KeyPathComparator(\FileItem.modified, order: order)]
+        case .permissions: sortOrder = [KeyPathComparator(\FileItem.permissions, order: order)]
+        }
+        self.showHidden = showHidden
+    }
+
     private func applySort() {
         var list = allItems.filter { showHidden || !$0.isHidden }
         if !filterText.isEmpty { list = list.filter { $0.name.localizedCaseInsensitiveContains(filterText) } }

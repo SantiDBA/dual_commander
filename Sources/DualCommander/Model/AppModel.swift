@@ -35,19 +35,79 @@ final class AppModel {
     private(set) var saved = SavedState()
     private let store: ConnectionStore
     private let keychain: KeychainStore
+    private let launch: LaunchOptions
+    /// Set once `start()` has restored the panes, so the empty startup state is never saved.
+    private(set) var sessionReady = false
 
-    init(store: ConnectionStore = ConnectionStore(), keychain: KeychainStore = KeychainStore()) {
+    init(store: ConnectionStore = ConnectionStore(), keychain: KeychainStore = KeychainStore(),
+         launch: LaunchOptions = .current) {
         self.store = store
         self.keychain = keychain
+        self.launch = launch
     }
+
+    /// Launch arguments open the panes on given folders and turn the session off entirely,
+    /// so scripted checks never overwrite the user's last session.
+    private var usesSession: Bool { launch == LaunchOptions() }
 
     func start() async {
         sshHosts = SSHConfigHosts.load()
         saved = store.load()
-        let launch = LaunchOptions.current
-        async let a: Void = left.navigate(to: launch.leftPath ?? NSHomeDirectory())
-        async let b: Void = right.navigate(to: launch.rightPath ?? NSHomeDirectory())
+        let session = usesSession ? store.loadSession() : nil
+        if let session {
+            left.applySession(sortColumn: session.left.sortColumn, ascending: session.left.ascending,
+                              showHidden: session.left.showHidden)
+            right.applySession(sortColumn: session.right.sortColumn, ascending: session.right.ascending,
+                               showHidden: session.right.showHidden)
+        }
+        let plans = session.map { s in
+            (RestorePlan.make(s.left, saved: saved.connections, sshHosts: sshHosts),
+             RestorePlan.make(s.right, saved: saved.connections, sshHosts: sshHosts))
+        }
+        let leftStart = launch.leftPath ?? Self.localStart(plans?.0)
+        let rightStart = launch.rightPath ?? Self.localStart(plans?.1)
+        async let a: Void = left.navigate(to: leftStart, record: false)
+        async let b: Void = right.navigate(to: rightStart, record: false)
         _ = await (a, b)
+        if let session { active = session.active }
+        sessionReady = true
+        // Remote panes reopen in the background; on failure they stay on the local home.
+        if let plans {
+            reconnect(.left, plans.0)
+            reconnect(.right, plans.1)
+        }
+    }
+
+    /// The local folder a pane opens on: the saved one if it still exists, else home.
+    nonisolated private static func localStart(_ plan: PaneRestore?) -> String {
+        var isDir: ObjCBool = false
+        if case .local(let p)? = plan, FileManager.default.fileExists(atPath: p, isDirectory: &isDir), isDir.boolValue {
+            return p
+        }
+        return NSHomeDirectory()
+    }
+
+    private func reconnect(_ side: Side, _ plan: PaneRestore) {
+        switch plan {
+        case .saved(let c, let path):
+            var c = c
+            c.initialPath = path
+            connectSaved(side: side, c, activate: false)
+        case .sshHost(let host, let path):
+            run("Connecting to \(host)…", lane: .connect) { [self] in
+                try await connect(side: side, info: SSHConnectionInfo(host: host, initialPath: path), activate: false)
+            }
+        case .local, .localHome:
+            break
+        }
+    }
+
+    var session: AppSession { AppSession(left: left.session, right: right.session, active: active) }
+
+    /// Writes the panes' state to `session.json`; a no-op before `start()` or with launch arguments.
+    func saveSession() {
+        guard usesSession, sessionReady else { return }
+        try? store.saveSession(session)
     }
 
     func switchPane() { active = active.other }
@@ -185,7 +245,7 @@ final class AppModel {
             """
     }
 
-    func connect(side: Side, info: SSHConnectionInfo) async throws {
+    func connect(side: Side, info: SSHConnectionInfo, activate: Bool = true) async throws {
         let p = SSHProvider(info, trustHostKey: { [weak self] prompt in
             await self?.askHostKey(prompt) ?? false
         })
@@ -193,7 +253,7 @@ final class AppModel {
             try await p.connect()
             let home = try await p.homeDirectory()
             await pane(side).setProvider(p, home: home, initialPath: info.initialPath)
-            active = side
+            if activate { active = side }
         } catch {
             await p.close()
             throw error
@@ -225,10 +285,10 @@ final class AppModel {
         persist()
     }
 
-    func connectSaved(side: Side, _ c: SavedConnection) {
+    func connectSaved(side: Side, _ c: SavedConnection, activate: Bool = true) {
         let password = c.hasPassword ? keychain.password(account: c.id.uuidString) : nil
         run("Connecting to \(c.name)…", lane: .connect) { [self] in
-            try await connect(side: side, info: c.info(password: password))
+            try await connect(side: side, info: c.info(password: password), activate: activate)
         }
     }
 

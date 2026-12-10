@@ -1,0 +1,113 @@
+# Product review improvements (security, performance, usability, features)
+
+## Objective
+Implement every improvement from the 2026-12-10 product review, security first.
+
+User request (verbatim): "intentemos incluir todos... sobre todo fixea todo seguridad. ODD deberia implementar todas las mejoras sugeridas"
+
+## Problem
+The review found:
+- A remote file opened by double-click runs locally without any Gatekeeper check (verified: downloads keep the exec bit and get no quarantine attribute).
+- Weaker spots in the SSH plumbing: password in an environment variable, silent TOFU host keys, sockets in `/tmp`, a narrow delete guard, temp copies left behind.
+- Performance and usability gaps listed in the tasks below.
+
+## Why
+- Remote panes point at servers the user does not fully control, so anything coming from them must be treated as untrusted.
+- The remaining items are what separates a prototype from a daily-driver commander.
+
+## Scope
+- In: every task in the table below, in phase order SEC → PERF → USE → FEAT.
+- Out: Developer ID notarization (needs the user's Apple account); a data-protection Keychain (needs a signed team ID with entitlements).
+
+## Constraints
+- No behaviour change for users who already trust their hosts, beyond the one-time fingerprint prompt for hosts missing from `known_hosts`.
+- Integration tests only against the throwaway sshd (`scripts/test_sshd.sh`, 127.0.0.1:2222), never real servers.
+- Docs and comments in English; no AI attribution; Conventional Commits.
+
+## Design
+- **SEC-1 quarantine:** set `com.apple.quarantine` (`0081;<hex epoch>;Dual Commander;`) on every item downloaded from a server, recursively. This covers both the open-from-server path and SFTP→local copy/move. Gatekeeper then checks apps and scripts on first launch.
+- **SEC-2 risky-open confirmation:** a pure `OpenSafety` classifier, true for executables by extension or exec bit. Double-clicking such a remote file asks "View as text / Open anyway / Cancel", with Cancel as the default.
+- **SEC-3 control characters:** `PathUtil.hasControlCharacters`.
+  - `validName` rejects such names.
+  - The sftp batch quoting throws instead of emitting a line break; sftp aborts on it today, but the guard should not depend on sftp's parser.
+- **SEC-4 password via a one-shot FIFO:** `OneShotSecret` makes a FIFO (0600) inside the per-connection 0700 dir. A writer thread hands the password to the first reader, then the FIFO is unlinked. The askpass script `cat`s the FIFO, so the environment holds only its path.
+- **SEC-5 host-key verification:**
+  - The master runs with `StrictHostKeyChecking=yes`.
+  - When the key is unknown, a probe connection captures it: no auth, `UserKnownHostsFile=<temp>`, `accept-new`, honouring `~/.ssh/config`.
+  - The user sees the SHA256 fingerprint. Trust appends the captured line to the first `UserKnownHostsFile` from `ssh -G`, then the strict connect retries.
+  - A changed key gives a dedicated error.
+  - Tests inject a temp known_hosts file and a trust handler.
+- **SEC-6 per-user paths:**
+  - ControlPath and workdir live in `$TMPDIR/dcmd-<8hex>/`, mode 0700, socket path under 104 bytes.
+  - The remote pidfile is created with `umask 077; set -C`, so an existing file or symlink fails instead of being followed.
+- **SEC-7 protected paths:** `PathUtil.isProtectedFromDelete(path, home:)` refuses `/`, top-level directories, home, home's parent, empty paths and raw `..` components. Both providers enforce it, which also covers Replace.
+- **SEC-8 temp cleanup:** `TempFiles` owns the `DualCommander-open-*` and `-stage-*` dirs.
+  - This instance's open dirs are removed on quit.
+  - Leftovers older than 24 h are removed at launch.
+- **SEC-9 store permissions:** `connections.json` is 0600 and its directory 0700.
+- **SEC-10 signing:** `build_app.sh` signs with the hardened runtime (`--options runtime`). It uses ad-hoc signing by default, or `SIGN_IDENTITY` when set, so a stable identity keeps Keychain ACLs across rebuilds.
+
+## Tasks
+| ID | Task | Acceptance criteria | Status |
+|----|------|---------------------|--------|
+| SEC-1 | Quarantine downloads | unit: mark sets xattr on file + nested items; integration: SFTP download is quarantined | todo |
+| SEC-2 | Confirm risky remote open | unit: classifier (extensions, exec bit, folders/packages); manual: alert, Cancel default | todo |
+| SEC-3 | Control chars in names | unit: validName + sftp quoting reject `\n`/`\r`/`\0`/DEL; integration: transfer of such a name fails with a clear error and runs nothing | todo |
+| SEC-4 | Password via one-shot FIFO | unit: first reader gets secret, second fails, finish() without reader returns and unlinks | todo |
+| SEC-5 | Host-key fingerprint prompt | integration: unknown → handler gets fingerprint == `ssh-keygen -lf` of host key; reject → error, file unchanged; accept → saved, 2nd connect no prompt; changed key → "changed" error | todo |
+| SEC-6 | Per-user ControlPath; safe pidfile | integration: socket dir 0700 under $TMPDIR, path < 104 B; existing copy-cancel tests pass | todo |
+| SEC-7 | Protected delete paths | unit: /, /etc, home, /Users, `..` refused; normal paths allowed; both providers enforce | todo |
+| SEC-8 | Temp copy cleanup | unit: stale (>24h) removed, fresh kept, instance dirs removed on quit | todo |
+| SEC-9 | Store permissions | unit: file 0600, dir 0700 | todo |
+| SEC-10 | Hardened-runtime signing | `codesign -dv` shows `flags=0x10000(runtime)`; app launches and connects | todo |
+| PERF-1 | Navigation generation token | unit: slow earlier listing never overwrites a newer one; provider switch drops old results | todo |
+| PERF-2 | Batched remote exists/size | one remote command for N items (integration) | todo |
+| PERF-3 | Cheaper progress sampling | single-file uploads sample with `stat`; directory sampling backs off | todo |
+| PERF-4 | Direct remote↔remote stream | tar pipe between hosts, no local staging (integration on the test sshd as two endpoints) | todo |
+| PERF-5 | Local list single lstat | unit: same results; one stat per entry | todo |
+| PERF-6 | Reload only affected panes | unit: ops reload panes on touched endpoint/dirs only | todo |
+| PERF-7 | Non-blocking Shell.run | handlers instead of blocked GCD threads; suite green | todo |
+| USE-1 | Operation queue | a copy started during another is queued and shown; connect/navigate not blocked | todo |
+| USE-2 | Per-item conflicts | Replace / Skip / Keep both / Replace if newer, apply to all | todo |
+| USE-3 | Continue on error + summary | failed items listed at the end with Retry | todo |
+| USE-4 | Commander-style marking | Insert/Space mark, +/- by pattern, ⌘A, * invert | todo |
+| USE-5 | Type-ahead + quick filter | typing jumps; filter field narrows the list | todo |
+| USE-6 | Back/forward history | ⌘[ / ⌘] per pane | todo |
+| USE-7 | Breadcrumb path bar | clickable components | todo |
+| USE-8 | Restore session | panes reopen at last path/connection, sort kept | todo |
+| USE-9 | Auto-refresh | FSEvents for local; refresh remote on app activation | todo |
+| USE-10 | Drag & drop | between panes and with Finder | todo |
+| USE-11 | Quick Look + Copy Path | Space previews; context menu copies path | todo |
+| USE-12 | Edit saved connections | edit sheet; identity file and jump host fields | todo |
+| USE-13 | Connection lost + reconnect | dead master detected, Reconnect offered | todo |
+| USE-14 | Delete confirmation detail | recursive delete shows item count / size | todo |
+| FEAT-1 | Tabs per pane | | todo |
+| FEAT-2 | Compare & sync folders | | todo |
+| FEAT-3 | External edit with auto upload | | todo |
+| FEAT-4 | Recursive search | | todo |
+| FEAT-5 | Info panel (chmod/chown, dir size, checksum) | | todo |
+| FEAT-6 | Browse zip/tar | | todo |
+| FEAT-7 | Open terminal here | | todo |
+| FEAT-8 | Bulk rename | | todo |
+| FEAT-9 | More providers (S3, SMB, sudo) | | todo |
+| FEAT-10 | Spanish localization | | todo |
+
+## TDD
+- Mode: on for model/provider units, manual for windows and alerts. This is the same mode as the previous Dual Commander plans, carried over from session practice.
+- Runner: `eval "$(scripts/test_sshd.sh start)"; swift test; scripts/test_sshd.sh stop`
+
+## Delivery forecast
+- Slice 1 (~450 lines): SEC-1, SEC-2, SEC-3, SEC-7, SEC-8, SEC-9.
+- Slice 2 (~400 lines): SEC-4, SEC-5, SEC-6, SEC-10.
+- Slice 3 (~400 lines): PERF-1 to PERF-7.
+- Slices 4 to 6 (~400 lines each): USE-1 to USE-14.
+- Slices 7 to 12: FEAT-1 to FEAT-10.
+
+## Evidence / progress / next step
+- Review evidence (2026-12-10, test sshd):
+  - sftp batch with a `\n!touch` name aborted with "Unterminated quoted argument", rc=1, nothing executed.
+  - A `.command` fetched with `get -p` came back `-rwxr-xr-x` with no extended attributes.
+- Next step: slice 1.
+
+## Log
+- 2026-12-10: doc created from the product review.

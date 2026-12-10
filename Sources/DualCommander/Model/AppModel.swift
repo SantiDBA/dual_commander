@@ -71,6 +71,8 @@ final class AppModel {
         _ = await (a, b)
         if let session { active = session.active }
         sessionReady = true
+        left.autoRefresh = true
+        right.autoRefresh = true
         // Remote panes reopen in the background; on failure they stay on the local home.
         if let plans {
             reconnect(.left, plans.0)
@@ -100,6 +102,11 @@ final class AppModel {
         case .local, .localHome:
             break
         }
+    }
+
+    /// Remote folders cannot be watched; they are re-listed when the app becomes active.
+    func refreshRemotePanes() async {
+        for p in [left, right] where p.provider.isRemote { await p.refreshIfIdle() }
     }
 
     var session: AppSession { AppSession(left: left.session, right: right.session, active: active) }

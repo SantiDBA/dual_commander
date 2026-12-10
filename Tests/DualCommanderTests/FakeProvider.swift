@@ -6,7 +6,7 @@ import Foundation
 final class FakeProvider: FileSystemProvider, @unchecked Sendable {
     let endpointID: String
     let title = "Fake"
-    let isRemote = false
+    let isRemote: Bool
     private let lock = NSLock()
     private var held: Set<String> = []
     private var waiting: [String: [CheckedContinuation<Void, Never>]] = [:]
@@ -14,7 +14,10 @@ final class FakeProvider: FileSystemProvider, @unchecked Sendable {
     /// Fixed listings by path; other paths return one file named after the path.
     var listings: [String: [FileItem]] = [:]
 
-    init(endpointID: String = "fake") { self.endpointID = endpointID }
+    init(endpointID: String = "fake", isRemote: Bool = false) {
+        self.endpointID = endpointID
+        self.isRemote = isRemote
+    }
 
     var listed: [String] { lock.lock(); defer { lock.unlock() }; return _listed }
 

@@ -80,6 +80,7 @@ final class PaneModel {
             }
             path = target
             pathField = target
+            updateWatcher()
             allItems = list
             loadError = nil
             applySort()
@@ -101,6 +102,36 @@ final class PaneModel {
 
     func reload() async { await navigate(to: path, keepSelection: true) }
 
+    // MARK: Auto-refresh (USE-9)
+
+    /// Watches the shown local folder and reloads it when its entries change. Off by
+    /// default so model tests stay deterministic; the app turns it on.
+    var autoRefresh = false { didSet { updateWatcher() } }
+    private var watcher: DirectoryWatcher?
+    var watchedPath: String? { watcher?.path }
+
+    /// A reload that never cancels a navigation the user started (it would win the
+    /// generation race and leave the pane on the old folder).
+    /// Events that arrive during its own reload are not lost: one more reload follows.
+    func refreshIfIdle() async {
+        guard !isLoading else { refreshPending = true; return }
+        repeat {
+            refreshPending = false
+            await reload()
+        } while refreshPending && !isLoading
+    }
+    private var refreshPending = false
+
+    private func updateWatcher() {
+        guard autoRefresh, !provider.isRemote else { watcher = nil; return }
+        let target = PathUtil.normalize(path)
+        guard watcher?.path != target else { return }
+        watcher = DirectoryWatcher(path: target) { [weak self] in
+            guard let self else { return }
+            Task { await self.refreshIfIdle() }
+        }
+    }
+
     func goUp() async {
         guard path != "/" else { return }
         await navigate(to: PathUtil.parent(path), select: path)
@@ -114,6 +145,7 @@ final class PaneModel {
         let old = provider
         generation += 1   // results still coming from the old provider are dropped
         provider = p
+        watcher = nil
         self.home = home
         allItems = []
         items = []

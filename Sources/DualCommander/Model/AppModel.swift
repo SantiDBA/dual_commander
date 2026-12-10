@@ -2,15 +2,6 @@ import AppKit
 import Foundation
 import Observation
 
-struct PendingTransfer {
-    let items: [FileItem]
-    let source: any FileSystemProvider
-    let destination: any FileSystemProvider
-    let destinationDir: String
-    let move: Bool
-    let conflicts: Set<String>
-}
-
 @MainActor @Observable
 final class AppModel {
     let left = PaneModel(side: .left)
@@ -35,8 +26,6 @@ final class AppModel {
     private var renameTarget: FileItem?
     var showDeleteConfirm = false
     private(set) var deleteCandidates: [FileItem] = []
-    var showOverwriteConfirm = false
-    private(set) var pendingTransfer: PendingTransfer?
 
     var activePane: PaneModel { pane(active) }
     var otherPane: PaneModel { pane(active.other) }
@@ -100,7 +89,7 @@ final class AppModel {
             return
         }
         jobs[i].message = "Cancelling…"
-        if jobs[i].lane == .files { transferProgress?.cancel() } else { answerHostKey(false) }
+        if jobs[i].lane == .files { transferProgress?.cancel(); answerConflict(nil) } else { answerHostKey(false) }
         jobTasks[id]?.cancel()
     }
 
@@ -408,47 +397,85 @@ final class AppModel {
         }
 
         run("Checking destination…") { [self] in
-            let conflicts = try await dstProv.existing(items.map(\.name), in: dstDir)
-            let pt = PendingTransfer(items: items, source: srcProv, destination: dstProv,
-                                     destinationDir: dstDir, move: move, conflicts: conflicts)
-            if conflicts.isEmpty {
-                try await performTransfer(pt, replace: false)
+            let plan = try await planTransfer(items, to: dstProv, in: dstDir)
+            try await performTransfer(plan, from: srcProv, to: dstProv, in: dstDir, move: move)
+        }
+    }
+
+    // MARK: Conflicts
+
+    /// Answers conflict questions; nil cancels the operation. Defaults to asking the user;
+    /// tests script it.
+    var conflictResolver: (@MainActor (ConflictQuestion) async -> ConflictAnswer?)?
+    private(set) var conflictQuestion: ConflictQuestion?
+    private var conflictAnswer: CheckedContinuation<ConflictAnswer?, Never>?
+
+    private func askConflict(_ q: ConflictQuestion) async -> ConflictAnswer? {
+        if let conflictResolver { return await conflictResolver(q) }
+        answerConflict(nil)
+        return await withCheckedContinuation { c in
+            conflictAnswer = c
+            conflictQuestion = q
+        }
+    }
+
+    func answerConflict(_ answer: ConflictAnswer?) {
+        let c = conflictAnswer
+        conflictAnswer = nil
+        conflictQuestion = nil
+        c?.resume(returning: answer)
+    }
+
+    /// Decides every item before anything is written: names that already exist get a
+    /// question each (or the "apply to all" answer). Cancelling a question stops the job.
+    private func planTransfer(_ items: [FileItem], to dst: any FileSystemProvider,
+                              in dir: String) async throws -> [(FileItem, TransferAction)] {
+        let conflicts = try await dst.existing(items.map(\.name), in: dir)
+        guard !conflicts.isEmpty else { return items.map { ($0, .write($0.name)) } }
+        let listed = (try? await dst.list(dir)) ?? []
+        let existing = Dictionary(listed.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+        var taken = conflicts.union(existing.keys).union(items.map(\.name))
+        var remaining = items.filter { conflicts.contains($0.name) }.count
+        var forAll: ConflictChoice?
+        var plan: [(FileItem, TransferAction)] = []
+        for item in items {
+            guard conflicts.contains(item.name) else { plan.append((item, .write(item.name))); continue }
+            remaining -= 1
+            let choice: ConflictChoice
+            if let forAll {
+                choice = forAll
             } else {
-                pendingTransfer = pt
-                showOverwriteConfirm = true
+                setStatus("Waiting for a decision on \(item.name)…")
+                guard let a = await askConflict(ConflictQuestion(
+                    source: item, existing: existing[item.name], destinationDir: dir, remaining: remaining))
+                else { throw CancellationError() }
+                try Task.checkCancellation()
+                choice = a.choice
+                if a.applyToAll { forAll = a.choice }
+            }
+            plan.append((item, ConflictPlan.action(item, existing: existing[item.name], choice, taken: &taken)))
+        }
+        return plan
+    }
+
+    private func performTransfer(_ plan: [(FileItem, TransferAction)], from src: any FileSystemProvider,
+                                 to dst: any FileSystemProvider, in dir: String, move: Bool) async throws {
+        let work: [(item: FileItem, name: String, replace: Bool)] = plan.compactMap { item, action in
+            switch action {
+            case .write(let n): return (item, n, false)
+            case .replace(let n): return (item, n, true)
+            case .skip: return nil
             }
         }
-    }
-
-    enum ConflictChoice { case replace, skip }
-
-    func resolveConflicts(_ choice: ConflictChoice) {
-        guard let pt = pendingTransfer else { return }
-        pendingTransfer = nil
-        run(pt.move ? "Moving…" : "Copying…") { [self] in
-            try await performTransfer(pt, replace: choice == .replace)
-        }
-    }
-
-    func cancelPendingTransfer() { pendingTransfer = nil }
-
-    var conflictMessage: String {
-        guard let pt = pendingTransfer else { return "" }
-        let names = pt.conflicts.sorted().prefix(8).joined(separator: "\n")
-        let more = pt.conflicts.count > 8 ? "\n…and \(pt.conflicts.count - 8) more" : ""
-        return "These items already exist in \(pt.destinationDir):\n\n\(names)\(more)\n\nReplace removes the existing item first (local items go to the Trash)."
-    }
-
-    private func performTransfer(_ pt: PendingTransfer, replace: Bool) async throws {
-        let items = replace ? pt.items : pt.items.filter { !pt.conflicts.contains($0.name) }
-        guard !items.isEmpty else { return }
-        let verb = pt.move ? "Moving" : "Copying"
-        touched += PaneTouch.transfer(items, from: pt.source.endpointID, to: pt.destination.endpointID,
-                                      destinationDir: pt.destinationDir, move: pt.move,
-                                      replaced: replace ? pt.conflicts : [])
+        guard !work.isEmpty else { return }
+        let items = work.map(\.item)
+        let verb = move ? "Moving" : "Copying"
+        touched += PaneTouch.transfer(items, from: src.endpointID, to: dst.endpointID,
+                                      destinationDir: dir, move: move,
+                                      replaced: Set(work.filter(\.replace).map(\.name)))
 
         setStatus("Calculating size…")
-        let sizes = try await Transfer.sizes(of: items, in: pt.source)
+        let sizes = try await Transfer.sizes(of: items, in: src)
 
         let progress = TransferProgress()
         progress.setTotal(sizes.reduce(0, +))
@@ -462,16 +489,16 @@ final class AppModel {
         }
         defer { ticker.cancel() }
 
-        for (i, item) in items.enumerated() {
+        for (i, w) in work.enumerated() {
             try Task.checkCancellation()
-            setStatus("\(verb) \(item.name) (\(i + 1)/\(items.count))")
-            progress.beginItem(name: item.name, index: i, count: items.count)
-            let dest = PathUtil.join(pt.destinationDir, item.name)
-            if replace && pt.conflicts.contains(item.name) {
-                try await pt.destination.delete([dest], toTrash: !pt.destination.isRemote)
+            setStatus("\(verb) \(w.item.name) (\(i + 1)/\(work.count))")
+            progress.beginItem(name: w.item.name, index: i, count: work.count)
+            let dest = PathUtil.join(dir, w.name)
+            if w.replace {
+                try await dst.delete([dest], toTrash: !dst.isRemote)
             }
-            try await Transfer.run(item: item, size: sizes[i], from: pt.source, to: pt.destination,
-                                   destination: dest, move: pt.move, progress: progress)
+            try await Transfer.run(item: w.item, size: sizes[i], from: src, to: dst,
+                                   destination: dest, move: move, progress: progress)
         }
         transfer = progress.snapshot()
     }

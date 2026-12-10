@@ -60,12 +60,9 @@ struct ContentView: View {
         } message: {
             Text(model.deleteMessage)
         }
-        .alert("Items already exist", isPresented: $model.showOverwriteConfirm) {
-            Button("Replace", role: .destructive) { model.resolveConflicts(.replace) }
-            Button("Skip Existing") { model.resolveConflicts(.skip) }
-            Button("Cancel", role: .cancel) { model.cancelPendingTransfer() }
-        } message: {
-            Text(model.conflictMessage)
+        .sheet(item: Binding(get: { model.conflictQuestion },
+                             set: { if $0 == nil { model.answerConflict(nil) } })) { q in
+            ConflictSheet(question: q) { model.answerConflict($0) }
         }
         .alert("Open a file that can run code?", isPresented: Binding(
             get: { model.riskyOpen != nil },

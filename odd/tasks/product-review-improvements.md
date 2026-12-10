@@ -67,6 +67,7 @@ The review found:
 - **USE-14 delete totals (c683b48):** `requestDelete` starts a background `Transfer.summary` and the alert shows "Counting…" until it lands. Local is an `lstat` walk; remote is one command per batch of 400 paths (GNU `find -printf %y %s` + awk, else perl `File::Find`), the same probe as `treeSizes`. Non-directories count as files (symlinks are never followed, size 0); unreadable subtrees are skipped rather than failing. Cancel or confirm cancels the task, and a late result is dropped. The buttons do not wait for the count: a huge tree must not block a delete.
 - **SEC-10 signing:** `build_app.sh` signs with the hardened runtime (`--options runtime`). It uses ad-hoc signing by default, or `SIGN_IDENTITY` when set, so a stable identity keeps Keychain ACLs across rebuilds.
 
+- **FEAT-1 tabs (9a09e32):** `AppModel` keeps a `PaneModel` list per side; `left`/`right` are the current tabs, so existing code and tests are unchanged. A new tab copies sort/hidden and calls `setProvider` with the current provider, which shares the SSH connection. `PaneModel.isProviderShared` (asked of the app) stops `setProvider` from closing a provider another tab still shows; closing a tab detaches it (no watcher, no more listings) and closes its provider only when unused, after the running jobs. Job reloads, Reconnect and lost-connection checks cover background tabs; refresh-on-activate covers current tabs, and selecting a remote tab re-lists it. The session keeps `left`/`right` as the current tabs plus optional `leftTabs`/`leftTab`/`rightTabs`/`rightTab`, so older files still load. Restore connects tab by tab on the connect lane with `reuse`, so tabs on one server share a connection. `makeSSHProvider` is injectable so restore tests use the test sshd's known_hosts. ⌘W closes the tab only in the main window.
 ## Tasks
 | ID | Task | Acceptance criteria | Status |
 |----|------|---------------------|--------|
@@ -101,7 +102,7 @@ The review found:
 | USE-12 | Edit saved connections | edit sheet; identity file and jump host fields | done (ebe60d1); in-app sheet check pending (screen locked) |
 | USE-13 | Connection lost + reconnect | dead master detected, Reconnect offered | done (971a2f7); in-app button check pending (screen locked) |
 | USE-14 | Delete confirmation detail | recursive delete shows item count / size | done (c683b48); live alert update check pending (screen locked) |
-| FEAT-1 | Tabs per pane | | todo |
+| FEAT-1 | Tabs per pane | ⌘T/⌘W/⇧⌘[ ]; each tab keeps folder, selection, history; remote tabs share one SSH connection; tabs survive restart | done (9a09e32); tab bar, focus and ⌘W routing check pending (screen locked) |
 | FEAT-2 | Compare & sync folders | | todo |
 | FEAT-3 | External edit with auto upload | | todo |
 | FEAT-4 | Recursive search | | todo |
@@ -174,7 +175,9 @@ The review found:
   - USE-14 (c683b48): RED = build failed on missing `TreeSummary`. GREEN: 7 DeleteSummaryTests (local walk counts symlinks as files without following them, also a top-level symlink to a folder; remote via the test sshd matches local, with a quoted `it's here` missing path adding nothing; text with plurals and locale formatting; the confirmation shows "Counting…" then "In total: …"; remote message; a cancelled request's late result never overwrites a newer one; confirming still deletes and resets). The test sshd is macOS, so only the perl branch of `treeSummary` runs; the GNU `find -printf` branch is untested, as for `treeSizes`. Suite: 203 tests, 0 failures, about 21.3 s.
 - Slice 5 complete (USE-6 to USE-14). USE phase complete.
 - Pending manual checks: SEC-2 alert, USE-1 queue, USE-2/USE-3 sheets, USE-10 real drag (pane↔pane and from Finder, ⌘ move), USE-11 Quick Look panel, USE-12 edit sheet and Choose… panel, USE-13 Reconnect button after a real network drop, USE-14 alert text updating from "Counting…" while open.
-- Next step: FEAT-1 (tabs per pane).
+- FEAT-1 (9a09e32): RED = build failed on the missing tab API (`tabs`, `newTab`, `closeTab`, `selectTab`, `AppSession.leftTabs`, …). GREEN: 12 TabsTests (one tab and the last can't close; new tab on the same folder, copying sort/hidden, each tab keeping folder and selection; insert after current and close selecting the neighbour; next/previous wrap on the active side; selecting a tab activates its side; closing stops the watcher; titles; job reloads reach background tabs; session round trip and a pre-tabs session.json; ⌘W closes a tab before the window; remote tabs share the SSH master, which survives switching or closing one tab and dies with the last; restored tabs on one server share one provider). Suite: 215 tests, 0 failures, about 22.6 s.
+- Pending manual checks add: FEAT-1 tab bar, focus after a tab switch, ⌘W in viewer/editor windows still closing them.
+- Next step: FEAT-2 (compare and sync).
 
 ## Log
 - 2026-12-10: doc created from the product review.
@@ -185,3 +188,4 @@ The review found:
 - 2026-12-10: USE-12 done (ebe60d1): edit saved connections, identity file, jump host via own ProxyCommand.
 - 2026-12-10: USE-13 done (971a2f7): lost connection detected, explicit Reconnect.
 - 2026-12-10: USE-14 done (c683b48): delete confirmation counts files, folders and bytes in the background. USE phase complete.
+- 2026-12-10: FEAT-1 done (9a09e32): tabs per pane, shared connections, saved in the session.

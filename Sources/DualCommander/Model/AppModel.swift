@@ -44,8 +44,9 @@ final class AppModel {
     func start() async {
         sshHosts = SSHConfigHosts.load()
         saved = store.load()
-        async let a: Void = left.navigate(to: NSHomeDirectory())
-        async let b: Void = right.navigate(to: NSHomeDirectory())
+        let launch = LaunchOptions.current
+        async let a: Void = left.navigate(to: launch.leftPath ?? NSHomeDirectory())
+        async let b: Void = right.navigate(to: launch.rightPath ?? NSHomeDirectory())
         _ = await (a, b)
     }
 
@@ -537,6 +538,8 @@ final class AppModel {
     /// `+` (true) or `-` (false) asks for a pattern to mark or unmark in the active pane.
     /// Set by ⌘F; the pane on that side focuses its filter field and clears it.
     var focusFilter: Side?
+    /// Set by ⌘L; the pane on that side swaps its path bar for an editable field.
+    var focusPath: Side?
     var markPatternAdds: Bool?
     var markPatternText = "*"
 

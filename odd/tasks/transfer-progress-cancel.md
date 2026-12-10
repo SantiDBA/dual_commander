@@ -48,7 +48,7 @@ Large copies to and from servers are the main remote use case. Without progress 
 - Slice 2 (~300 lines): TPC-6…TPC-9.
 
 ## Evidence / progress / next step
-- No git repo yet, so evidence is test output instead of commits.
+- Code is in commit `273d3b2` (initial import, made after implementation; earlier evidence is the test output below).
 - TDD cycle: RED observed (`swift build --build-tests`: "cannot find 'TransferProgress' in scope"), then GREEN.
 - `swift test` (no sshd): 14 unit tests pass — TransferProgressTests 6, LocalCopierTests 6 (incl. mid-copy cancel of 256 MiB with clone off), ShellTests 2.
 - `eval "$(scripts/test_sshd.sh start)"; swift test`: 18/18 pass (adds SSHTransferIntegrationTests 4: remote tree size, upload+download byte totals, cancel of a 512 MiB upload-move removes the partial and keeps the source, cancel of a 1 GiB remote cp kills `cp` and removes the partial). No stray sshd/agent/temp files afterwards.
@@ -59,3 +59,4 @@ Large copies to and from servers are the main remote use case. Without progress 
 ## Log
 - 2026-12-10: doc created; design chosen (polling instead of sftp progress meter, which requires a TTY).
 - 2026-12-10: slices 1+2 implemented. Local copy switched from FileManager.copyItem to copyfile(3) so progress/cancel work while keeping clones/xattrs. Cancelling Shell.run terminates the child; remote cp uses a pidfile. Suite cost: ~0.5 s unit, ~5.5 s with SSH integration.
+- 2026-12-10: git repo initialized; all work so far is in `273d3b2`.

@@ -23,6 +23,7 @@ Requires macOS 14+ and the Xcode command-line tools. No third-party dependencies
 | ⌫ / ⌘↑ | Parent folder |
 | F2 | Rename |
 | F3 | View the selected file (on a folder: open it) |
+| F4 | Edit the selected text file (on a folder: open it) |
 | F5 | Copy selection to the other pane |
 | F6 | Move selection to the other pane |
 | F7 | New folder |
@@ -62,6 +63,17 @@ F3 opens the selected file in its own window, read-only. Local and remote files 
 - ⌘F opens the find bar; Wrap toggles line wrapping; Esc or ⌘W closes the window.
 - Only regular files open: sockets, FIFOs and devices are refused instead of blocking the read.
 
+## Editor (F4)
+
+F4 opens the selected file in a plain-text editor window; ⌘S saves it back, locally or over SFTP.
+
+- The file is written in the encoding it was read in (UTF-8 with or without BOM, UTF-16 LE/BE, ISO Latin-1) and line endings are kept as typed. Text a Latin-1 file cannot store is refused with a message instead of being dropped.
+- Binary files and files over 8 MB are refused; use F3 for those.
+- Before saving, size and modification time are compared with what was read; if the file changed on disk or on the server you choose between Cancel (default) and Overwrite.
+- Saving replaces the contents in place: permissions, owner and symlinks are kept. Remote saves stream into a temp file on the server, check the byte count, then copy over the target, so a dropped connection never leaves it half-written.
+- Smart quotes, dashes, text replacement and autocorrect are off; undo and the find & replace bar (⌘F) work as usual.
+- Closing a window with unsaved changes asks Save / Don't Save / Cancel; quitting with unsaved editors asks before discarding them.
+
 ## Tests
 
 ```bash
@@ -77,16 +89,18 @@ scripts/test_sshd.sh stop
 - `Model/TransferProgress.swift` — thread-safe byte counter + UI snapshot (throughput, ETA)
 - `Model/LocalCopier.swift` — `copyfile(3)`-based local copy/move with progress and cancel
 - `Model/LocalProvider.swift` — FileManager-backed local disk
-- `Model/FileDocumentLoader.swift` — viewer helpers: text/binary classification, decoding, hex dump, capped local read
+- `Model/FileDocumentLoader.swift` — viewer helpers: text/binary classification, decoding, hex dump, capped local read; `TextFormat` (encoding round-trip for the editor)
+- `Model/EditorDocument.swift` — F4 document: load rules, dirty tracking, save with changed-on-disk check
 - `Model/SSHProvider.swift` — SSH/SFTP provider (actor), process runner, `~/.ssh/config` host list
 - `Model/PaneModel.swift`, `Model/AppModel.swift` — pane state and file operations
-- `Views/` — SwiftUI panes, function bar, SFTP connect sheet, `ViewerView` (F3 window)
+- `Views/` — SwiftUI panes, function bar, SFTP connect sheet, `ViewerView` (F3 window), `EditorView` (F4 window, close guard)
 
 ## Known limitations
 
 - SFTP progress is sampled, so it advances in steps; a cancelled remote directory transfer removes the whole partially copied directory.
 - "Replace" on conflict replaces the whole item (no directory merge).
 - Keyboard-interactive / 2FA auth is not supported (use keys or ssh-agent).
+- The GNU `stat -c` path used by the editor's change check has only been exercised in code review (the BSD `stat -f` path is tested).
 - The GNU `find` listing/size paths have only been exercised in code review, not against a live Linux host (the `perl` fallbacks are tested).
 - UI is English-only (no localization yet).
 - macOS asks for folder-access permission (Desktop, Documents, Downloads…) the first time a pane opens them.
@@ -94,7 +108,6 @@ scripts/test_sshd.sh stop
 ## Roadmap ideas
 
 - Multiple tabs per pane
-- Quick editor (F4)
 - Search / filter in the current folder
 - Permissions (chmod) / owner editor, file info panel
 - Bookmarks / favorite locations, saved SSH connections

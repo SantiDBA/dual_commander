@@ -74,10 +74,16 @@ final class AppModel {
         task.cancel()
     }
 
-    /// Runs an operation with a busy indicator, reports errors, then refreshes both panes.
+    /// Folders the running operation changed; it records them before acting so a failed or
+    /// cancelled operation still refreshes what it may have partly changed.
+    private var touched: [PaneTouch] = []
+
+    /// Runs an operation with a busy indicator, reports errors, then reloads only the panes
+    /// showing a folder the operation touched.
     private func run(_ message: String, _ op: @escaping @MainActor () async throws -> Void) {
         guard !isBusy else { return }
         busyMessage = message
+        touched = []
         currentTask = Task {
             do {
                 try await op()
@@ -90,9 +96,13 @@ final class AppModel {
             transfer = nil
             transferProgress = nil
             currentTask = nil
-            async let a: Void = left.reload()
-            async let b: Void = right.reload()
-            _ = await (a, b)
+            let affected = [left, right].filter {
+                PaneTouch.affects(touched, endpoint: $0.provider.endpointID, path: $0.path)
+            }
+            touched = []
+            await withTaskGroup(of: Void.self) { g in
+                for pane in affected { g.addTask { await pane.reload() } }
+            }
         }
     }
 
@@ -377,6 +387,9 @@ final class AppModel {
         let items = replace ? pt.items : pt.items.filter { !pt.conflicts.contains($0.name) }
         guard !items.isEmpty else { return }
         let verb = pt.move ? "Moving" : "Copying"
+        touched += PaneTouch.transfer(items, from: pt.source.endpointID, to: pt.destination.endpointID,
+                                      destinationDir: pt.destinationDir, move: pt.move,
+                                      replaced: replace ? pt.conflicts : [])
 
         busyMessage = "Calculating size…"
         let sizes = try await Transfer.sizes(of: items, in: pt.source)
@@ -433,7 +446,8 @@ final class AppModel {
         let items = deleteCandidates
         let prov = activePane.provider
         deleteCandidates = []
-        run("Deleting \(items.count) item(s)…") {
+        run("Deleting \(items.count) item(s)…") { [self] in
+            touched += PaneTouch.removal(items.map(\.path), on: prov.endpointID)
             try await prov.delete(items.map(\.path), toTrash: toTrash && !prov.isRemote)
         }
     }
@@ -451,7 +465,8 @@ final class AppModel {
         guard validName(name) else { return }
         let pane = activePane
         let path = PathUtil.join(pane.path, name)
-        run("Creating \(name)…") {
+        run("Creating \(name)…") { [self] in
+            touched.append(.listing(pane.provider.endpointID, pane.path))
             try await pane.provider.makeDirectory(path)
             pane.selection = [path]
         }
@@ -471,8 +486,9 @@ final class AppModel {
         guard name != item.name, validName(name) else { return }
         let pane = activePane
         let dest = PathUtil.join(PathUtil.parent(item.path), name)
-        run("Renaming…") {
+        run("Renaming…") { [self] in
             if try await pane.provider.exists(dest) { throw AppError("“\(name)” already exists.") }
+            touched += PaneTouch.removal([item.path], on: pane.provider.endpointID)
             try await pane.provider.rename(item.path, to: dest)
             pane.selection = [dest]
         }

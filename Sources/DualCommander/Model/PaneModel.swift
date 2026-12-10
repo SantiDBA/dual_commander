@@ -43,12 +43,19 @@ final class PaneModel {
 
     // MARK: Navigation
 
+    /// Bumped by every navigation and provider switch. A listing that finishes after a newer
+    /// one started is stale and dropped, so a slow folder never replaces the one now shown.
+    private var generation = 0
+
     func navigate(to newPath: String, select: String? = nil, keepSelection: Bool = false) async {
+        generation += 1
+        let gen = generation
         isLoading = true
-        defer { isLoading = false }
+        defer { if gen == generation { isLoading = false } }
         let target = PathUtil.normalize(newPath)
         do {
             let list = try await provider.list(target)
+            guard gen == generation else { return }
             let previous = selection
             path = target
             pathField = target
@@ -64,6 +71,7 @@ final class PaneModel {
                 selection = []
             }
         } catch {
+            guard gen == generation else { return }
             loadError = error.localizedDescription
             pathField = path
         }
@@ -82,6 +90,7 @@ final class PaneModel {
 
     func setProvider(_ p: any FileSystemProvider, home: String, initialPath: String?) async {
         let old = provider
+        generation += 1   // results still coming from the old provider are dropped
         provider = p
         self.home = home
         allItems = []

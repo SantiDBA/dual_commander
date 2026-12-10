@@ -57,6 +57,7 @@ The review found:
   - Only endpoints that reconnect without typing are reopened (`RestorePlan`): saved connections and `~/.ssh/config` hosts, in the background and without stealing focus. Ad-hoc connections and missing folders fall back to the local home.
   - Any launch argument turns the session off (no load, no save).
 - **USE-9 auto-refresh (ef058ac):** `DirectoryWatcher` runs one FSEvents stream per local pane on the shown folder (symlinks resolved, `WatchRoot`, 0.3 s latency). Only events for that folder, a rescan or a root change trigger a reload, so subfolder churn costs nothing.
+- **USE-10 drag & drop (dc06e82):** local rows drag as file URLs, so Finder accepts them. Remote rows drag as an in-process `local.dualcommander.pane-item` payload (side, endpoint, path), declared in Info.plist. A drop copies into the pane's folder, or moves with ⌘ held, and goes through `startTransfer`, which F5/F6 now share. Items already in the target folder are dropped silently (local paths compared after `realpath`); a folder into itself is refused. A pane drop is refused if the source pane changed endpoint. Remote→Finder (file promises) is out of scope and listed in the README limitations.
   - `refreshIfIdle` never starts while a navigation is loading (it would win the generation race and keep the old folder). Events during its own reload set a pending flag for one more reload.
   - Remote folders cannot be watched; both remote panes are re-listed on `didBecomeActive`.
   - Off by default in `PaneModel` so model tests stay deterministic; `AppModel.start()` turns it on.
@@ -91,7 +92,7 @@ The review found:
 | USE-7 | Breadcrumb path bar | clickable components | done (d095b86) |
 | USE-8 | Restore session | panes reopen at last path/connection, sort kept | done (4397287); remote reconnect not run in the app (would write the real known_hosts) |
 | USE-9 | Auto-refresh | FSEvents for local; refresh remote on app activation | done (ef058ac); remote activation refresh checked by unit test only |
-| USE-10 | Drag & drop | between panes and with Finder | todo |
+| USE-10 | Drag & drop | between panes and with Finder | done (dc06e82); real drag in the app pending (screen was locked) |
 | USE-11 | Quick Look + Copy Path | Space previews; context menu copies path | todo |
 | USE-12 | Edit saved connections | edit sheet; identity file and jump host fields | todo |
 | USE-13 | Connection lost + reconnect | dead master detected, Reconnect offered | todo |
@@ -162,7 +163,9 @@ The review found:
   - Suite: 144 tests, 0 failures, about 14.9 s.
   - USE-8 (4397287): RED = build failed on missing `AppSession`/`PaneSession`/`RestorePlan` and the `launch:` init. GREEN: 8 SessionRestoreTests (round trip and 0600/0700, corrupt file loads nil, pane state captures sort and hidden, start restores paths/sort/hidden/active, save writes current state, launch arguments win and do not save, missing folder falls back to home, restore plan for local/saved/ssh-config/unknown). App check: a seeded `session.json` reopened both `/tmp/dcmd-ui` panes with Size descending, hidden shown and the right pane active; navigating via ⌘L updated the file at once and again on quit, mode 0600. The seeded file was removed afterwards (the folder did not exist before). Suite: 152 tests, 0 failures, about 15.1 s.
   - USE-9 (ef058ac): RED = build failed on missing `DirectoryWatcher`/`autoRefresh`/`refreshIfIdle`/`refreshRemotePanes`. GREEN: 7 AutoRefreshTests (fires for the folder, ignores subfolders, a pane shows an external add and remove keeping the selection, the watcher follows navigation and stops when off, remote panes are not watched, a watcher refresh never cancels a navigation, activation re-lists remote panes only). 5 extra runs of these tests, all green (about 1.6 s each). App check on `/tmp/dcmd-ui`: a file and a folder created from the shell appeared in both panes with no refresh; that launch, with arguments, wrote no `session.json`. Suite: 159 tests, 0 failures, about 16.4 s.
-- Next step: USE-10 (drag & drop).
+  - USE-10 (dc06e82): RED = build failed on missing `DragDrop`/`PaneDragPayload`/`dropLocalFiles`/`dropFromPane`/`LocalProvider.item(atPath:)`. GREEN: 10 DragDropTests (a Finder drop copies files and folders and the pane shows them; ⌘ moves; a drop on the source folder is a no-op, also through a symlinked path; a folder into itself is refused; non-file URLs and vanished files are skipped; a pane drop copies; a stale or own-pane payload is refused; item providers round-trip URL and payload; `item(atPath:)`). F5/F6 regressions (Conflict/OperationReport) green. The app check could not drive a real drag: `CGSSessionScreenIsLocked = 1`. The app launched with the `rows:` Table rendering normally. Suite: 169 tests, 0 failures, about 16.5 s.
+- Pending manual checks: SEC-2 alert, USE-1 queue, USE-2/USE-3 sheets, USE-10 real drag (pane↔pane and from Finder, ⌘ move).
+- Next step: USE-11 (Quick Look + Copy Path).
 
 ## Log
 - 2026-12-10: doc created from the product review.

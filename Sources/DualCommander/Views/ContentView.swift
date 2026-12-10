@@ -76,6 +76,7 @@ struct FunctionBar: View {
             Group {
                 key("F2", "Rename") { model.requestRename() }
                 key("F3", "View") { if let id = model.requestView() { openWindow(id: "viewer", value: id) } }
+                key("F4", "Edit") { if let id = model.requestEdit() { openWindow(id: "editor", value: id) } }
                 key("F5", "Copy") { model.copySelection() }
                 key("F6", "Move") { model.moveSelection() }
                 key("F7", "New Folder") { model.requestMkdir() }

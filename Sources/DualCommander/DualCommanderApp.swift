@@ -1,7 +1,11 @@
 import AppKit
 import SwiftUI
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Set by the main window so quitting can check for unsaved editors.
+    weak var model: AppModel?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Needed when launched as a bare executable (`swift run`) rather than a .app bundle.
         NSApp.setActivationPolicy(.regular)
@@ -9,6 +13,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let dirty = model?.dirtyEditors ?? []
+        guard !dirty.isEmpty else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = dirty.count == 1
+            ? "“\(dirty[0].name)” has unsaved changes."
+            : "\(dirty.count) files have unsaved changes."
+        alert.informativeText = "Quitting discards them."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Quit Anyway")
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         SSHMasterRegistry.shared.terminateAll()
@@ -24,12 +41,13 @@ struct DualCommanderApp: App {
         Window("Dual Commander", id: "main") {
             ContentView()
                 .environment(model)
+                .onAppear { delegate.model = model }
         }
         .defaultSize(width: 1200, height: 720)
         .commands {
             CommanderCommands(model: model)
             TextEditingCommands()   // Edit ▸ Find (⌘F) drives the viewer's find bar
-            // Viewers open only via F3, so drop SwiftUI's "New Viewer Window". An empty File
+            // Viewers and editors open only via F3/F4, so drop SwiftUI's "New … Window" items. An empty File
             // menu is hidden along with its Close item, so provide Close (⌘W) explicitly.
             CommandGroup(replacing: .newItem) {
                 Button("Close Window") { NSApp.keyWindow?.performClose(nil) }
@@ -39,6 +57,12 @@ struct DualCommanderApp: App {
 
         WindowGroup("Viewer", id: "viewer", for: UUID.self) { $id in
             ViewerView(requestID: id)
+                .environment(model)
+        }
+        .defaultSize(width: 900, height: 640)
+
+        WindowGroup("Editor", id: "editor", for: UUID.self) { $id in
+            EditorView(documentID: id)
                 .environment(model)
         }
         .defaultSize(width: 900, height: 640)
@@ -53,6 +77,8 @@ struct CommanderCommands: Commands {
         CommandMenu("Commander") {
             Button("View") { if let id = model.requestView() { openWindow(id: "viewer", value: id) } }
                 .keyboardShortcut(.function(3), modifiers: [])
+            Button("Edit") { if let id = model.requestEdit() { openWindow(id: "editor", value: id) } }
+                .keyboardShortcut(.function(4), modifiers: [])
             Button("Rename…") { model.requestRename() }
                 .keyboardShortcut(.function(2), modifiers: [])
             Button("Copy to Other Pane") { model.copySelection() }

@@ -39,7 +39,11 @@ struct ViewerView: View {
         }
         .frame(minWidth: 480, minHeight: 300)
         .navigationTitle(request?.name ?? "Viewer")
-        .task(id: requestID) { await load() }
+        .task(id: requestID) {
+            // A window restored from a previous launch has no request behind it.
+            guard request != nil else { dismiss(); return }
+            await load()
+        }
         .onDisappear { if let requestID { model.viewers[requestID] = nil } }
         .background {
             // Esc closes the viewer, like F3/Esc in Norton Commander.
@@ -175,17 +179,23 @@ struct ReadOnlyTextView: NSViewRepresentable {
             tv.scrollToBeginningOfDocument(nil)
             c.text = text
         }
-        guard c.wrap != wrap, let container = tv.textContainer else { return }
+        guard c.wrap != wrap else { return }
         c.wrap = wrap
-        scroll.hasHorizontalScroller = !wrap
-        tv.isHorizontallyResizable = !wrap
-        container.widthTracksTextView = wrap
-        if wrap {
-            container.containerSize = NSSize(width: scroll.contentSize.width, height: .greatestFiniteMagnitude)
-            tv.frame.size.width = scroll.contentSize.width
-        } else {
-            container.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
-            tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
-        }
+        applyWrap(wrap, scroll: scroll, textView: tv)
+    }
+}
+
+/// Switches a scroll-view-hosted NSTextView between soft wrap and one line per line.
+func applyWrap(_ wrap: Bool, scroll: NSScrollView, textView tv: NSTextView) {
+    guard let container = tv.textContainer else { return }
+    scroll.hasHorizontalScroller = !wrap
+    tv.isHorizontallyResizable = !wrap
+    container.widthTracksTextView = wrap
+    if wrap {
+        container.containerSize = NSSize(width: scroll.contentSize.width, height: .greatestFiniteMagnitude)
+        tv.frame.size.width = scroll.contentSize.width
+    } else {
+        container.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
     }
 }

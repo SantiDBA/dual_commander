@@ -26,6 +26,8 @@ final class AppModel {
     private(set) var sshHosts: [String] = []
     /// Files open in F3 viewer windows, keyed by the window's value.
     var viewers: [UUID: ViewerRequest] = [:]
+    /// Files open in F4 editor windows, keyed by the window's value.
+    var editors: [UUID: EditorDocument] = [:]
 
     // Prompts / dialogs
     var connectSide: Side?
@@ -148,6 +150,38 @@ final class AppModel {
         let r = ViewerRequest(provider: pane.provider, path: item.path, name: item.name, size: item.size)
         viewers[r.id] = r
         return r.id
+    }
+
+    /// F4: opens the selected file in the editor, or returns the window already editing it.
+    func requestEdit() -> UUID? {
+        let pane = activePane
+        guard let item = pane.selectedItems.first else { return nil }
+        if item.isDirectory && !item.isPackage {
+            Task { await pane.navigate(to: item.path) }
+            return nil
+        }
+        guard !item.isDirectory else {
+            errorMessage = "\(item.name) is a package; F4 edits files only."
+            return nil
+        }
+        if let open = editors.values.first(where: {
+            $0.provider.endpointID == pane.provider.endpointID && $0.path == item.path
+        }) { return open.id }
+        let doc = EditorDocument(provider: pane.provider, path: item.path)
+        editors[doc.id] = doc
+        return doc.id
+    }
+
+    /// Editors with unsaved changes (checked before quitting).
+    var dirtyEditors: [EditorDocument] { editors.values.filter(\.isDirty) }
+
+    /// Refreshes panes showing the folder of a file the editor just saved.
+    func fileSaved(_ doc: EditorDocument) {
+        let dir = PathUtil.parent(doc.path)
+        for pane in [left, right]
+        where pane.provider.endpointID == doc.provider.endpointID && pane.path == dir {
+            Task { await pane.reload() }
+        }
     }
 
     func revealInFinder(_ item: FileItem) {

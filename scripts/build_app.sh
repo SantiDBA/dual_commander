@@ -30,5 +30,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-codesign --force --sign - "$APP" >/dev/null
+# Hardened runtime; ad-hoc by default, or a stable identity via SIGN_IDENTITY
+# so Keychain ACLs survive rebuilds.
+codesign --force --options runtime --sign "${SIGN_IDENTITY:--}" "$APP" >/dev/null
 echo "Built $APP"

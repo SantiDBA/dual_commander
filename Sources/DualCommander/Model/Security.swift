@@ -110,3 +110,67 @@ final class TempFiles: @unchecked Sendable {
         }
     }
 }
+
+/// Hands a password to ssh's askpass helper exactly once through a named pipe, so the secret
+/// never sits in an environment variable (readable by same-user processes via `ps -E`) or a file.
+///
+/// The FIFO (0600) lives in the connection's private 0700 directory. A writer thread blocks
+/// until the first reader opens it, writes the secret, then unlinks it; later reads fail.
+final class OneShotSecret: @unchecked Sendable {
+    static let environmentKey = "DCMD_ASKPASS_FIFO"
+    /// The askpass helper: prints whatever the FIFO yields (the environment holds only its path).
+    static let askpassScript = "#!/bin/sh\nexec cat \"$\(environmentKey)\"\n"
+
+    let path: String
+    private let lock = NSLock()
+    private var cancelled = false
+    private let done = DispatchSemaphore(value: 0)
+
+    init(secret: String, in directory: URL) throws {
+        path = directory.appendingPathComponent("pw-\(UUID().uuidString.prefix(8)).fifo").path
+        guard mkfifo(path, 0o600) == 0 else {
+            throw AppError("Could not create the password pipe: \(String(cString: strerror(errno)))")
+        }
+        chmod(path, 0o600)   // in case the umask removed bits we rely on (owner rw only)
+        let bytes = Array((secret + "\n").utf8)
+        let path = self.path
+        Thread.detachNewThread { [self] in
+            let fd = open(path, O_WRONLY)   // blocks until a reader opens the FIFO
+            if fd >= 0 {
+                _ = fcntl(fd, F_SETNOSIGPIPE, 1)   // a reader that went away must not kill the app
+                if !isCancelled {
+                    bytes.withUnsafeBufferPointer { b in
+                        var off = 0
+                        while off < b.count {
+                            let n = write(fd, b.baseAddress! + off, b.count - off)
+                            if n <= 0 { break }
+                            off += n
+                        }
+                    }
+                }
+                close(fd)
+            }
+            unlink(path)
+            done.signal()
+        }
+    }
+
+    private var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
+
+    /// Stops offering the secret. A writer still waiting for a reader is released by a
+    /// non-blocking reader open that stays open until the writer has given up.
+    func finish() {
+        lock.lock(); cancelled = true; lock.unlock()
+        let fd = open(path, O_RDONLY | O_NONBLOCK)
+        guard fd >= 0 else { return }   // already consumed and unlinked
+        _ = done.wait(timeout: .now() + 2)
+        done.signal()
+        close(fd)
+    }
+
+    /// Blocks until the writer thread has finished and the FIFO is unlinked.
+    func waitUntilDone() {
+        done.wait()
+        done.signal()
+    }
+}

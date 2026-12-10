@@ -20,7 +20,7 @@ struct SSHConnectionInfo: Hashable, Sendable {
 /// One ControlMaster connection is kept per provider; every listing/command/transfer
 /// is multiplexed over it, so authentication happens once and the user's
 /// `~/.ssh/config`, keys and agent are honored. A password (if given) is fed to the
-/// master through SSH_ASKPASS and kept only in memory.
+/// master once through SSH_ASKPASS and a one-shot FIFO, and kept only in memory.
 actor SSHProvider: FileSystemProvider {
     nonisolated let info: SSHConnectionInfo
     nonisolated let endpointID: String
@@ -86,14 +86,18 @@ actor SSHProvider: FileSystemProvider {
 
         var args = baseOptions + ["-o", "ControlMaster=yes", "-o", "ControlPersist=no", "-N"]
         var env = ProcessInfo.processInfo.environment
+        var secret: OneShotSecret?
+        defer { secret?.finish() }
         if let pw = info.password, !pw.isEmpty {
             let askpass = workDir.appendingPathComponent("askpass.sh")
-            try "#!/bin/sh\nprintf '%s\\n' \"$DCMD_SSH_PASS\"\n".write(to: askpass, atomically: true, encoding: .utf8)
+            try OneShotSecret.askpassScript.write(to: askpass, atomically: true, encoding: .utf8)
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: askpass.path)
+            let s = try OneShotSecret(secret: pw, in: workDir)
+            secret = s
             env["SSH_ASKPASS"] = askpass.path
             env["SSH_ASKPASS_REQUIRE"] = "force"
             env["DISPLAY"] = env["DISPLAY"] ?? ":0"
-            env["DCMD_SSH_PASS"] = pw
+            env[OneShotSecret.environmentKey] = s.path
             args += ["-o", "NumberOfPasswordPrompts=1"]
         } else {
             args += ["-o", "BatchMode=yes"]

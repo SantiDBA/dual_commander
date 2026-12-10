@@ -307,8 +307,12 @@ actor SSHProvider: FileSystemProvider {
 
     // MARK: Command helpers
 
+    /// Remote commands (ssh and sftp) run so far; tests use it to check batching.
+    private(set) var remoteCommandCount = 0
+
     private func runRemote(_ command: String, input: Data? = nil) async throws -> ProcessResult {
         try await ensureMaster()
+        remoteCommandCount += 1
         return try await Shell.run(Self.ssh, muxOptions + ["--", info.host, command], input: input)
     }
 
@@ -323,6 +327,7 @@ actor SSHProvider: FileSystemProvider {
 
     private func sftpBatch(_ commands: [String]) async throws {
         try await ensureMaster()
+        remoteCommandCount += 1
         let input = commands.joined(separator: "\n") + "\n"
         let r = try await Shell.run(Self.sftp, muxOptions + ["-b", "-", "--", info.host],
                                     input: Data(input.utf8))
@@ -412,6 +417,22 @@ actor SSHProvider: FileSystemProvider {
         try await runRemote("test -e \(sq(path)) || test -L \(sq(path))").status == 0
     }
 
+    /// Names per remote command; keeps the command line far below any server's ARG_MAX.
+    private static let batchSize = 400
+
+    /// One `sh` loop per batch prints the names that exist, NUL-separated.
+    func existing(_ names: [String], in dir: String) async throws -> Set<String> {
+        var found = Set<String>()
+        for start in stride(from: 0, to: names.count, by: Self.batchSize) {
+            let chunk = names[start..<min(start + Self.batchSize, names.count)]
+            let script = "cd \(sq(dir)) 2>/dev/null || exit 0; for n in \(chunk.map(sq).joined(separator: " ")); do "
+                + "if test -e \"$n\" || test -L \"$n\"; then printf '%s\\0' \"$n\"; fi; done"
+            let r = try await checked("sh -c \(sq(script))")
+            for record in r.stdout.split(separator: 0) { found.insert(String(decoding: record, as: UTF8.self)) }
+        }
+        return found
+    }
+
     func makeDirectory(_ path: String) async throws {
         try await checked("mkdir \(sq(path))")
     }
@@ -444,23 +465,35 @@ actor SSHProvider: FileSystemProvider {
 
     /// Sum of regular-file sizes under `path` (symlinks not followed); 0 if missing.
     func treeSize(_ path: String) async throws -> Int64 {
-        let gnu = "find \(sq(path)) -type f -printf '%s\\n' 2>/dev/null | awk '{s+=$1} END {printf \"%.0f\\n\", s}'"
-        let perl = "perl -MFile::Find -e '$s=0; find({wanted => sub { $s += -s $_ if -f $_ && !-l $_ }, no_chdir => 1}, @ARGV) if -e $ARGV[0] || -l $ARGV[0]; print \"$s\\n\"' \(sq(path))"
-        var r: ProcessResult
-        if gnuFind == false {
-            r = try await runRemote(perl)
-        } else {
-            // `find -printf` failing on BSD prints nothing to awk, which prints 0 — probe first.
-            if gnuFind == nil {
-                let probe = try await runRemote("find / -maxdepth 0 -printf x")
-                gnuFind = probe.status == 0 && probe.stdoutString == "x"
+        try await treeSizes([path])[0]
+    }
+
+    /// `treeSize` of every path, in order, with one remote command per batch.
+    func treeSizes(_ paths: [String]) async throws -> [Int64] {
+        // `find -printf` failing on BSD prints nothing to awk, which prints 0 — probe first.
+        if gnuFind == nil {
+            let probe = try await runRemote("find / -maxdepth 0 -printf x")
+            gnuFind = probe.status == 0 && probe.stdoutString == "x"
+        }
+        var out: [Int64] = []
+        for start in stride(from: 0, to: paths.count, by: Self.batchSize) {
+            let chunk = paths[start..<min(start + Self.batchSize, paths.count)]
+            let args = chunk.map(sq).joined(separator: " ")
+            let command: String
+            if gnuFind == true {
+                let loop = "for p in \(args); do find \"$p\" -type f -printf '%s\\n' 2>/dev/null | awk '{s+=$1} END {printf \"%.0f\\n\", s}'; done"
+                command = "sh -c \(sq(loop))"
+            } else {
+                command = "perl -MFile::Find -e 'for my $p (@ARGV) { my $s = 0; find({wanted => sub { $s += -s $_ if -f $_ && !-l $_ }, no_chdir => 1}, $p) if -e $p || -l $p; print \"$s\\n\" }' \(args)"
             }
-            r = try await runRemote(gnuFind == true ? gnu : perl)
+            let r = try await runRemote(command)
+            let lines = r.stdoutString.split(separator: "\n").compactMap { Int64($0.trimmingCharacters(in: .whitespaces)) }
+            guard r.status == 0, lines.count == chunk.count else {
+                throw AppError(r.stderr.isEmpty ? "Cannot size \(chunk.first ?? "")" : r.stderrTrimmed)
+            }
+            out += lines
         }
-        guard r.status == 0, let n = Int64(r.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            throw AppError(r.stderr.isEmpty ? "Cannot size \(path)" : r.stderrTrimmed)
-        }
-        return n
+        return out
     }
 
     func delete(_ paths: [String], toTrash: Bool) async throws {

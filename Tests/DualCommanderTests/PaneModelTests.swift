@@ -55,3 +55,16 @@ final class PaneModelTests: XCTestCase {
         XCTAssertEqual(pane.path, "/new")
     }
 }
+
+/// PERF-2: providers without a batched check fall back to one `exists` per name.
+final class ExistingDefaultTests: XCTestCase {
+    func testDefaultExistingUsesExists() async throws {
+        let p = LocalProvider()
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("dcmd-ex-\(UUID().uuidString.prefix(6))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data().write(to: dir.appendingPathComponent("here"))
+        let found = try await p.existing(["here", "gone"], in: dir.path)
+        XCTAssertEqual(found, ["here"])
+    }
+}

@@ -12,6 +12,8 @@ protocol FileSystemProvider: Sendable {
     func homeDirectory() async throws -> String
     func list(_ path: String) async throws -> [FileItem]
     func exists(_ path: String) async throws -> Bool
+    /// The subset of `names` that exist (symlinks included, even broken ones) inside `dir`.
+    func existing(_ names: [String], in dir: String) async throws -> Set<String>
     func makeDirectory(_ path: String) async throws
     func rename(_ from: String, to: String) async throws
     func copyWithin(_ from: String, to: String) async throws
@@ -24,6 +26,15 @@ protocol FileSystemProvider: Sendable {
     /// Replaces a file's contents in place: permissions, owner and symlinks are kept.
     func writeFile(_ path: String, data: Data) async throws
     func close() async
+}
+
+extension FileSystemProvider {
+    /// One `exists` per name; remote providers override this with a single round trip.
+    func existing(_ names: [String], in dir: String) async throws -> Set<String> {
+        var found = Set<String>()
+        for name in names where try await exists(PathUtil.join(dir, name)) { found.insert(name) }
+        return found
+    }
 }
 
 /// What the editor remembers about a file to notice that someone else changed it.
@@ -41,6 +52,24 @@ enum Transfer {
         if let ssh = provider as? SSHProvider { return try await ssh.treeSize(item.path) }
         let path = item.path
         return await Task.detached { LocalCopier.treeSize(path) }.value
+    }
+
+    /// Sizes of several items, in order. Remote directory trees are sized in one round trip.
+    static func sizes(of items: [FileItem], in provider: any FileSystemProvider) async throws -> [Int64] {
+        guard let ssh = provider as? SSHProvider else {
+            var out: [Int64] = []
+            for item in items {
+                try Task.checkCancellation()
+                out.append(try await size(of: item, in: provider))
+            }
+            return out
+        }
+        var out = items.map { $0.isSymlink || $0.isDirectory ? 0 : $0.size }
+        let trees = items.indices.filter { items[$0].isDirectory && !items[$0].isSymlink }
+        guard !trees.isEmpty else { return out }
+        let sizes = try await ssh.treeSizes(trees.map { items[$0].path })
+        for (i, n) in zip(trees, sizes) { out[i] = n }
+        return out
     }
 
     /// Copies or moves one item (file or directory tree) from one provider to another,

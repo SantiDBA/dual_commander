@@ -342,10 +342,7 @@ final class AppModel {
         }
 
         run("Checking destination…") { [self] in
-            var conflicts = Set<String>()
-            for item in items where try await dstProv.exists(PathUtil.join(dstDir, item.name)) {
-                conflicts.insert(item.name)
-            }
+            let conflicts = try await dstProv.existing(items.map(\.name), in: dstDir)
             let pt = PendingTransfer(items: items, source: srcProv, destination: dstProv,
                                      destinationDir: dstDir, move: move, conflicts: conflicts)
             if conflicts.isEmpty {
@@ -382,11 +379,7 @@ final class AppModel {
         let verb = pt.move ? "Moving" : "Copying"
 
         busyMessage = "Calculating size…"
-        var sizes: [Int64] = []
-        for item in items {
-            try Task.checkCancellation()
-            sizes.append(try await Transfer.size(of: item, in: pt.source))
-        }
+        let sizes = try await Transfer.sizes(of: items, in: pt.source)
 
         let progress = TransferProgress()
         progress.setTotal(sizes.reduce(0, +))

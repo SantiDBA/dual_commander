@@ -61,6 +61,7 @@ The review found:
   - `refreshIfIdle` never starts while a navigation is loading (it would win the generation race and keep the old folder). Events during its own reload set a pending flag for one more reload.
   - Remote folders cannot be watched; both remote panes are re-listed on `didBecomeActive`.
   - Off by default in `PaneModel` so model tests stay deterministic; `AppModel.start()` turns it on.
+- **USE-11 Quick Look / Copy Path (15f03ad):** ⌘Y toggles `AppModel.quickLook` (URLs + current), shown via SwiftUI `.quickLookPreview` in ContentView; closing the panel clears the state. Local marked/selected items preview in place (folders too, like Finder). Remote: files only, up to `quickLookMaxRemoteBytes` (50 MB), downloaded through the Open path (private temp dir + quarantine). ⌥⌘C and a context-menu entry put the full paths on the pasteboard, one per line; the pasteboard is injectable for tests.
 - **SEC-10 signing:** `build_app.sh` signs with the hardened runtime (`--options runtime`). It uses ad-hoc signing by default, or `SIGN_IDENTITY` when set, so a stable identity keeps Keychain ACLs across rebuilds.
 
 ## Tasks
@@ -93,7 +94,7 @@ The review found:
 | USE-8 | Restore session | panes reopen at last path/connection, sort kept | done (4397287); remote reconnect not run in the app (would write the real known_hosts) |
 | USE-9 | Auto-refresh | FSEvents for local; refresh remote on app activation | done (ef058ac); remote activation refresh checked by unit test only |
 | USE-10 | Drag & drop | between panes and with Finder | done (dc06e82); real drag in the app pending (screen was locked) |
-| USE-11 | Quick Look + Copy Path | Space previews; context menu copies path | todo |
+| USE-11 | Quick Look + Copy Path | ⌘Y previews (Space is marks, see USE-4); context menu copies path | done (15f03ad); in-app panel check pending (screen locked) |
 | USE-12 | Edit saved connections | edit sheet; identity file and jump host fields | todo |
 | USE-13 | Connection lost + reconnect | dead master detected, Reconnect offered | todo |
 | USE-14 | Delete confirmation detail | recursive delete shows item count / size | todo |
@@ -164,8 +165,9 @@ The review found:
   - USE-8 (4397287): RED = build failed on missing `AppSession`/`PaneSession`/`RestorePlan` and the `launch:` init. GREEN: 8 SessionRestoreTests (round trip and 0600/0700, corrupt file loads nil, pane state captures sort and hidden, start restores paths/sort/hidden/active, save writes current state, launch arguments win and do not save, missing folder falls back to home, restore plan for local/saved/ssh-config/unknown). App check: a seeded `session.json` reopened both `/tmp/dcmd-ui` panes with Size descending, hidden shown and the right pane active; navigating via ⌘L updated the file at once and again on quit, mode 0600. The seeded file was removed afterwards (the folder did not exist before). Suite: 152 tests, 0 failures, about 15.1 s.
   - USE-9 (ef058ac): RED = build failed on missing `DirectoryWatcher`/`autoRefresh`/`refreshIfIdle`/`refreshRemotePanes`. GREEN: 7 AutoRefreshTests (fires for the folder, ignores subfolders, a pane shows an external add and remove keeping the selection, the watcher follows navigation and stops when off, remote panes are not watched, a watcher refresh never cancels a navigation, activation re-lists remote panes only). 5 extra runs of these tests, all green (about 1.6 s each). App check on `/tmp/dcmd-ui`: a file and a folder created from the shell appeared in both panes with no refresh; that launch, with arguments, wrote no `session.json`. Suite: 159 tests, 0 failures, about 16.4 s.
   - USE-10 (dc06e82): RED = build failed on missing `DragDrop`/`PaneDragPayload`/`dropLocalFiles`/`dropFromPane`/`LocalProvider.item(atPath:)`. GREEN: 10 DragDropTests (a Finder drop copies files and folders and the pane shows them; ⌘ moves; a drop on the source folder is a no-op, also through a symlinked path; a folder into itself is refused; non-file URLs and vanished files are skipped; a pane drop copies; a stale or own-pane payload is refused; item providers round-trip URL and payload; `item(atPath:)`). F5/F6 regressions (Conflict/OperationReport) green. The app check could not drive a real drag: `CGSSessionScreenIsLocked = 1`. The app launched with the `rows:` Table rendering normally. Suite: 169 tests, 0 failures, about 16.5 s.
-- Pending manual checks: SEC-2 alert, USE-1 queue, USE-2/USE-3 sheets, USE-10 real drag (pane↔pane and from Finder, ⌘ move).
-- Next step: USE-11 (Quick Look + Copy Path).
+  - USE-11 (15f03ad): RED = build failed on missing `quickLook`/`toggleQuickLook`/`quickLookMaxRemoteBytes`/`copyPaths`. GREEN: 8 QuickLookCopyPathTests (Copy Path in listing order, marks win and the parent entry is skipped, nothing selected leaves the pasteboard, explicit items; local Quick Look and toggle off, nothing selected is a no-op; remote via the test sshd downloads quarantined copies into `DualCommander-open-*` and skips folders and over-limit files; folders only gives an error). Screen still locked, so no panel check. Suite: 177 tests, 0 failures, about 17.3 s.
+- Pending manual checks: SEC-2 alert, USE-1 queue, USE-2/USE-3 sheets, USE-10 real drag (pane↔pane and from Finder, ⌘ move), USE-11 Quick Look panel.
+- Next step: USE-12 (edit saved connections).
 
 ## Log
 - 2026-12-10: doc created from the product review.

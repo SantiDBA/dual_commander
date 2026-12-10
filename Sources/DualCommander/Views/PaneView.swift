@@ -207,8 +207,17 @@ struct PaneView: View {
 
     @ViewBuilder private var removeMenu: some View {
         let marks = model.bookmarks(for: pane)
-        if !marks.isEmpty || !model.saved.connections.isEmpty {
+        if !model.saved.connections.isEmpty {
             Divider()
+            Menu("Edit Connection") {
+                ForEach(model.saved.connections) { c in
+                    Button(c.name == c.info(password: nil).display ? c.name
+                           : "\(c.name) — \(c.info(password: nil).display)") { model.editingConnection = c }
+                }
+            }
+        }
+        if !marks.isEmpty || !model.saved.connections.isEmpty {
+            if model.saved.connections.isEmpty { Divider() }
             Menu("Remove") {
                 if !marks.isEmpty {
                     Section("Bookmarks") {

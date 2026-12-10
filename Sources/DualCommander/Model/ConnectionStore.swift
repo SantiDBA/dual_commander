@@ -10,9 +10,12 @@ struct SavedConnection: Codable, Identifiable, Hashable, Sendable {
     var port: Int?
     var initialPath: String?
     var hasPassword: Bool
+    var identityFile: String? = nil
+    var jumpHost: String? = nil
 
     func info(password: String?) -> SSHConnectionInfo {
-        SSHConnectionInfo(host: host, user: user, port: port, password: password, initialPath: initialPath)
+        SSHConnectionInfo(host: host, user: user, port: port, password: password, initialPath: initialPath,
+                          identityFile: identityFile, jumpHost: jumpHost)
     }
 
     /// Same value as `SSHProvider.endpointID`, so bookmarks made while connected match.
@@ -65,6 +68,15 @@ struct SavedState: Codable, Equatable, Sendable {
     }
 
     mutating func removeConnection(_ id: UUID) { connections.removeAll { $0.id == id } }
+
+    /// After a connection's user@host:port changed, its bookmarks follow it. A folder
+    /// already bookmarked on the new endpoint is kept once.
+    mutating func moveBookmarks(from old: String, to new: String) {
+        guard old != new else { return }
+        let existing = Set(bookmarks(for: new).map(\.path))
+        bookmarks.removeAll { $0.endpoint == old && existing.contains($0.path) }
+        for i in bookmarks.indices where bookmarks[i].endpoint == old { bookmarks[i].endpoint = new }
+    }
 }
 
 /// Reads and writes `connections.json` in `directory`. Never throws on load: a missing file

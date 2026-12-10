@@ -37,6 +37,9 @@ struct ContentView: View {
         .sheet(item: $model.connectSide) { side in
             ConnectSheet(side: side)
         }
+        .sheet(item: $model.editingConnection) { c in
+            EditConnectionSheet(connection: c)
+        }
         .alert("New Folder", isPresented: $model.showMkdir) {
             TextField("Folder name", text: $model.promptText)
             Button("Create") { model.confirmMkdir() }.keyboardShortcut(.defaultAction)

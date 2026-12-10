@@ -45,6 +45,8 @@ Remote panes use the system OpenSSH client (`/usr/bin/ssh`, `/usr/bin/sftp`), so
 connection per pane is opened and every listing/command/transfer is multiplexed over it.
 
 - Auth: keys/agent by default; an optional password is passed to the master via `SSH_ASKPASS`; it stays in memory only, unless you choose to remember it in the Keychain for a saved connection.
+- Identity file: an optional private key (`IdentityFile`), chosen with Choose… (starts in `~/.ssh`).
+- Jump host: optional `[user@]host[:port]`; the connection is tunnelled through it with the app's own `ProxyCommand` (`ssh -W`), so the jump hop gets the same strict host-key checking. The jump hop uses keys/agent only (no password prompt); if its host key is not yet known, connect to the jump host directly once to trust it.
 - Unknown host keys are accepted on first connect (`StrictHostKeyChecking=accept-new`); changed keys are rejected.
 - Listing uses GNU `find -printf`; hosts without it (macOS/BSD) fall back to `perl`.
 - Copy/move between two different hosts is staged through a local temp directory.
@@ -56,6 +58,7 @@ Each pane's source menu (the title button in the pane header) lists bookmarks fo
 - Save a connection by turning on "Save connection" in the SFTP connect sheet (⌘K) and giving it a name. It is saved only after the connection succeeds, so typos never reach the menu. Saving the same user@host:port again updates the existing entry.
 - "Remember password in Keychain" stores the password as a generic-password item (service `local.dualcommander`, one per connection). The password is never written to disk by the app.
 - Bookmark This Folder (⌘D) bookmarks the active pane's folder. Bookmarks belong to one endpoint (local disk, or one user@host:port), so a pane only shows the bookmarks of where it is connected.
+- Edit Connection › … changes a saved connection (name, host, user, port, start path, identity file, jump host, and keep / change / remove the Keychain password). Its bookmarks follow it when user@host:port changes; a user@host:port another saved connection already uses is refused.
 - Remove › … deletes a bookmark or a saved connection; removing a connection also deletes its Keychain item.
 - Everything is stored in `~/Library/Application Support/DualCommander/connections.json`. If that file is unreadable, the app starts empty and moves the file aside to `connections.json.bad`.
 

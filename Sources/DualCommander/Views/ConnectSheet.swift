@@ -10,6 +10,8 @@ struct ConnectSheet: View {
     @State private var port = ""
     @State private var password = ""
     @State private var path = ""
+    @State private var identity = ""
+    @State private var jump = ""
     @State private var error: String?
     @State private var connecting = false
     @State private var saveIt = false
@@ -35,6 +37,8 @@ struct ConnectSheet: View {
                 TextField("Port", text: $port, prompt: Text("22"))
                 SecureField("Password", text: $password, prompt: Text("empty = SSH keys / agent"))
                 TextField("Start path", text: $path, prompt: Text("home directory"))
+                IdentityFileField(path: $identity)
+                TextField("Jump host", text: $jump, prompt: Text("[user@]host[:port], keys / agent only"))
                 Toggle("Save connection", isOn: $saveIt)
                 if saveIt {
                     TextField("Name", text: $name, prompt: Text(host.isEmpty ? "shown in the pane menu" : host))
@@ -79,7 +83,8 @@ struct ConnectSheet: View {
             return
         }
         let info = SSHConnectionInfo(host: h, user: trimmed(user), port: trimmed(port).flatMap(Int.init),
-                                     password: password.isEmpty ? nil : password, initialPath: trimmed(path))
+                                     password: password.isEmpty ? nil : password, initialPath: trimmed(path),
+                                     identityFile: trimmed(identity), jumpHost: trimmed(jump))
         connecting = true
         error = nil
         Task {

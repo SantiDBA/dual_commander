@@ -6,12 +6,70 @@ struct SSHConnectionInfo: Hashable, Sendable {
     var port: Int?
     var password: String?
     var initialPath: String?
+    /// Private key for this server (`IdentityFile`); `~` is expanded.
+    var identityFile: String?
+    /// `[user@]host[:port]` reached first; the connection is tunnelled through it (`-W`).
+    var jumpHost: String?
 
     var display: String {
         var s = host
         if let user, !user.isEmpty { s = "\(user)@\(s)" }
         if let port { s += ":\(port)" }
         return s
+    }
+
+    /// Refuses values that ssh would read as options or that cannot be quoted safely, before
+    /// any ssh process runs.
+    func validate() throws {
+        let h = host.trimmingCharacters(in: .whitespaces)
+        guard !h.isEmpty else { throw AppError("Host is required.") }
+        guard !h.hasPrefix("-"), !h.contains(where: { $0.isWhitespace || $0.isNewline || $0.asciiValue.map { $0 < 32 } == true })
+        else { throw AppError("Host “\(host)” is not valid.") }
+        if let user, user.hasPrefix("-") || user.contains(where: { $0.isWhitespace || $0.isNewline }) {
+            throw AppError("User “\(user)” is not valid.")
+        }
+        if let port, !(1...65535).contains(port) { throw AppError("Port \(port) is out of range (1–65535).") }
+        if let f = identityFile, !f.isEmpty {
+            if f.contains("\"") || f.contains("\\") || f.contains(where: \.isNewline) {
+                throw AppError("Identity file “\(f)” cannot contain quotes, backslashes or line breaks.")
+            }
+            var isDir: ObjCBool = false
+            let path = Self.expandTilde(f)
+            guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue else {
+                throw AppError("Identity file “\(f)” is not a file.")
+            }
+        }
+        if let j = jumpHost, !j.isEmpty, JumpHost(j) == nil {
+            throw AppError("Jump host “\(j)” is not valid: use [user@]host[:port].")
+        }
+    }
+
+    nonisolated static func expandTilde(_ path: String) -> String {
+        if path == "~" { return NSHomeDirectory() }
+        if path.hasPrefix("~/") { return NSHomeDirectory() + path.dropFirst(1) }
+        return path
+    }
+}
+
+/// A parsed `[user@]host[:port]` jump host. Names may not start with `-`, so nothing reads
+/// as an ssh option.
+struct JumpHost: Equatable, Sendable {
+    var user: String?
+    var host: String
+    var port: Int?
+
+    init?(_ text: String) {
+        let name = "[A-Za-z0-9._][A-Za-z0-9._-]*"
+        let pattern = "^(?:(\(name))@)?(\(name))(?::([0-9]{1,5}))?$"
+        guard let re = try? NSRegularExpression(pattern: pattern),
+              let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+        func group(_ i: Int) -> String? { Range(m.range(at: i), in: text).map { String(text[$0]) } }
+        user = group(1)
+        host = group(2) ?? ""
+        if let p = group(3) {
+            guard let n = Int(p), (1...65535).contains(n) else { return nil }
+            port = n
+        }
     }
 }
 
@@ -106,7 +164,29 @@ actor SSHProvider: FileSystemProvider {
                  "-o", "ConnectTimeout=15"]
         if let port = info.port { o += ["-o", "Port=\(port)"] }
         if let user = info.user, !user.isEmpty { o += ["-o", "User=\(user)"] }
-        return o
+        return o + Self.routeOptions(for: info, hostKeyOptions: hostKeyOptions)
+    }
+
+    /// `IdentityFile` and, for a jump host, a `ProxyCommand` running our own ssh to it.
+    /// Not `-J`: ProxyJump does not pass our host-key options (or the known_hosts override)
+    /// to the jump hop, so it would follow the user's config instead of our policy.
+    nonisolated static func routeOptions(for info: SSHConnectionInfo, hostKeyOptions: [String]) -> [String] {
+        // ssh expands % tokens in IdentityFile.
+        let identity = info.identityFile.flatMap { f -> String? in
+            f.isEmpty ? nil : "IdentityFile=\"\(SSHConnectionInfo.expandTilde(f).replacingOccurrences(of: "%", with: "%%"))\""
+        }
+        var o: [String] = []
+        if let identity { o += ["-o", identity] }
+        guard let text = info.jumpHost, !text.isEmpty, let jump = JumpHost(text) else { return o }
+        var args = ["-o", "ControlPath=none", "-o", "ControlMaster=no", "-o", "BatchMode=yes"] + hostKeyOptions
+            + ["-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=4", "-o", "ConnectTimeout=15"]
+        if let port = jump.port { args += ["-o", "Port=\(port)"] }
+        if let user = jump.user { args += ["-o", "User=\(user)"] }
+        if let identity { args += ["-o", identity] }
+        // The command line runs through /bin/sh after ssh expands % tokens in it.
+        let quoted = args.map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }.joined(separator: " ")
+        let command = "\(ssh) " + quoted.replacingOccurrences(of: "%", with: "%%") + " -W %h:%p -- '\(jump.host)'"
+        return o + ["-o", "ProxyCommand=\(command)"]
     }
 
     /// Never trust a host key silently: unknown keys go through `trustHostKey` first.

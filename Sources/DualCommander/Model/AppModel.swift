@@ -253,6 +253,7 @@ final class AppModel {
     }
 
     func connect(side: Side, info: SSHConnectionInfo, activate: Bool = true) async throws {
+        try info.validate()
         let p = SSHProvider(info, trustHostKey: { [weak self] prompt in
             await self?.askHostKey(prompt) ?? false
         })
@@ -281,7 +282,9 @@ final class AppModel {
         let password = rememberPassword ? info.password.flatMap { $0.isEmpty ? nil : $0 } : nil
         let c = saved.addConnection(SavedConnection(
             name: name.isEmpty ? info.display : name, host: info.host, user: info.user, port: info.port,
-            initialPath: info.initialPath, hasPassword: password != nil))
+            initialPath: info.initialPath, hasPassword: password != nil,
+            identityFile: info.identityFile.flatMap { $0.isEmpty ? nil : $0 },
+            jumpHost: info.jumpHost.flatMap { $0.isEmpty ? nil : $0 }))
         do {
             if let password { try keychain.setPassword(password, account: c.id.uuidString) }
             else { keychain.delete(account: c.id.uuidString) }
@@ -297,6 +300,50 @@ final class AppModel {
         run("Connecting to \(c.name)…", lane: .connect) { [self] in
             try await connect(side: side, info: c.info(password: password), activate: activate)
         }
+    }
+
+    enum PasswordChange: Equatable { case keep, set(String), remove }
+
+    /// The saved connection being edited (USE-12); drives the edit sheet.
+    var editingConnection: SavedConnection?
+
+    /// Saves an edited connection under the same id (so its Keychain item stays). Refuses
+    /// invalid values and a user@host:port another saved connection already uses. Bookmarks
+    /// follow a changed endpoint.
+    func updateConnection(_ edited: SavedConnection, password: PasswordChange) throws {
+        guard let i = saved.connections.firstIndex(where: { $0.id == edited.id }) else {
+            throw AppError("This saved connection no longer exists.")
+        }
+        func clean(_ s: String?) -> String? {
+            s.flatMap { let t = $0.trimmingCharacters(in: .whitespacesAndNewlines); return t.isEmpty ? nil : t }
+        }
+        var c = edited
+        c.host = c.host.trimmingCharacters(in: .whitespacesAndNewlines)
+        c.user = clean(c.user)
+        c.initialPath = clean(c.initialPath)
+        c.identityFile = clean(c.identityFile)
+        c.jumpHost = clean(c.jumpHost)
+        try c.info(password: nil).validate()
+        if saved.connections.contains(where: { $0.id != c.id && $0.endpointID == c.endpointID }) {
+            throw AppError("Another saved connection already uses \(c.info(password: nil).display).")
+        }
+        c.name = c.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if c.name.isEmpty { c.name = c.info(password: nil).display }
+        let account = c.id.uuidString
+        switch password {
+        case .keep: c.hasPassword = saved.connections[i].hasPassword
+        case .set(let pw) where !pw.isEmpty:
+            try keychain.setPassword(pw, account: account)
+            c.hasPassword = true
+        case .set: c.hasPassword = saved.connections[i].hasPassword
+        case .remove:
+            keychain.delete(account: account)
+            c.hasPassword = false
+        }
+        let oldEndpoint = saved.connections[i].endpointID
+        saved.connections[i] = c
+        saved.moveBookmarks(from: oldEndpoint, to: c.endpointID)
+        persist()
     }
 
     func removeConnection(_ c: SavedConnection) {

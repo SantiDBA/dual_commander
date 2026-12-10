@@ -47,6 +47,7 @@ The review found:
 - **SEC-9 store permissions:** `connections.json` is 0600 and its directory 0700.
 - **USE-4 marks:** Space/Insert mark (Commander convention), so Quick Look (USE-11) moves to ⌘Y. ⌘A stays the table's native select-all; operations use the marks when any are shown, otherwise the selection.
 - **USE-1 queue:** two job lanes. `files` (copy, move, delete, mkdir, rename, download) is serial; `connect` runs beside it. Queued jobs can be cancelled from the function bar menu; F-keys are never disabled while busy.
+- **USE-2 conflicts:** the transfer job first plans every item (`ConflictPlan`): each existing name is asked about in a sheet (Replace, Skip, Keep Both = "name N.ext", Replace if Newer = strictly newer mtime), with "apply to all remaining". Nothing is written until all answers are in; cancelling a question cancels the job (no error). Replace still deletes first (Trash locally).
 - **SEC-10 signing:** `build_app.sh` signs with the hardened runtime (`--options runtime`). It uses ad-hoc signing by default, or `SIGN_IDENTITY` when set, so a stable identity keeps Keychain ACLs across rebuilds.
 
 ## Tasks
@@ -70,7 +71,7 @@ The review found:
 | PERF-6 | Reload only affected panes | unit: ops reload panes on touched endpoint/dirs only | done (600b285) |
 | PERF-7 | Non-blocking Shell.run | handlers instead of blocked GCD threads; suite green | done (a6f9ab0) |
 | USE-1 | Operation queue | a copy started during another is queued and shown; connect/navigate not blocked | done (994d7c2); manual queue check in the app pending |
-| USE-2 | Per-item conflicts | Replace / Skip / Keep both / Replace if newer, apply to all | todo |
+| USE-2 | Per-item conflicts | Replace / Skip / Keep both / Replace if newer, apply to all | done (17c37cc); manual sheet check in the app pending |
 | USE-3 | Continue on error + summary | failed items listed at the end with Retry | todo |
 | USE-4 | Commander-style marking | Insert/Space mark, +/- by pattern, ⌘A, * invert | done (fdb24e5) |
 | USE-5 | Type-ahead + quick filter | typing jumps; filter field narrows the list | done (e50fc5c) |
@@ -135,7 +136,8 @@ The review found:
   - USE-4 (fdb24e5): RED = build failed on missing `toggleMark`/`mark(matching:)`/`invertMarks`. GREEN: 6 MarkingTests (toggle + cursor, parent never marked, patterns, invert/markAll, survives reload not navigation, hidden items not counted). App check: Space on 4 rows shows orange check rows and "4 of 42 marked". Suite: 113 tests, 0 failures, about 15.2 s.
   - USE-5 (e50fc5c): RED = build failed on missing `typeAhead`/`filterText`/`isTypeAheadKey`. GREEN: 8 TypeAheadFilterTests (prefix jump, case-insensitive growing buffer, reset after a pause, no-match fallback, parent never picked, filter keeps the parent and reads "(filtered)", filter drops hidden selection, survives reload but clears on navigate, key classifier). App check: "do" jumped to the first `do…` folder, "mo" to Models; ⌘F + "log" showed "5 items (filtered)"; Esc clears the filter and keeps the pane active. Fix found in the app: `.onExitCommand` on the field neither cleared it nor kept focus, replaced by `.onKeyPress(.escape)`. Suite: 121 tests, 0 failures, about 14.9 s.
   - USE-1 (994d7c2): RED = build failed on missing `enqueue`/`queuedJobs`/`cancelJob`. GREEN: 6 JobQueueTests (serial order, cancel queued drops it unrun, cancel running starts next with no error, connect lane not blocked, failure reported and queue continues, F7 available while busy). Manual queue check not run: local APFS copies finish instantly, and a remote one needs an in-app connect that would write the real known_hosts. Suite: 127 tests, 0 failures, about 15.4 s.
-- Next step: USE-2 (per-item conflicts), then USE-3.
+  - USE-2 (17c37cc): RED = build failed on missing `ConflictAnswer`/`ConflictPlan`/`conflictResolver`. GREEN: 5 ConflictTests (keep-both names incl. folders, dot-files and `a.tar.gz`; action table; each conflict asked separately with c.txt copied; apply-to-all asks once; cancelling the question copies nothing). Suite: 132 tests, 0 failures, about 14.9 s.
+- Next step: USE-3 (continue on error, summary, retry failed), then close slice 4.
 
 ## Log
 - 2026-12-10: doc created from the product review.

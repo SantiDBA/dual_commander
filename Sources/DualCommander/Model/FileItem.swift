@@ -78,6 +78,24 @@ enum PathUtil {
         return normalize(join(base, s))
     }
 
+    /// True for C0 controls (newline, tab, NUL, ESC…), DEL and C1 controls. Such names can
+    /// break line-based protocols (sftp batches) or spoof what the user sees.
+    static func hasControlCharacters(_ s: String) -> Bool {
+        s.unicodeScalars.contains { $0.value < 0x20 || (0x7f...0x9f).contains($0.value) }
+    }
+
+    /// Paths a delete (or a Replace, which deletes first) must never touch: `/`, empty paths,
+    /// any top-level directory (`/etc`, `/Users`…), the home folder and its parent, and paths
+    /// with `.`/`..` components whose real target is ambiguous.
+    static func isProtectedFromDelete(_ path: String, home: String) -> Bool {
+        let comps = path.split(separator: "/", omittingEmptySubsequences: true)
+        if comps.isEmpty || !path.hasPrefix("/") { return true }
+        if comps.contains(where: { $0 == "." || $0 == ".." }) { return true }
+        if comps.count <= 1 { return true }
+        let n = normalize(path), h = normalize(home)
+        return n == h || (h != "/" && n == parent(h))
+    }
+
     /// `rwxr-xr-x` style string from a POSIX mode.
     static func permissionString(mode: Int, isDirectory: Bool, isSymlink: Bool) -> String {
         let type = isSymlink ? "l" : (isDirectory ? "d" : "-")

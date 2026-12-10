@@ -90,10 +90,15 @@ struct ConnectionStore {
     }
 
     func save(_ state: SavedState) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // Host names, users and paths are private: owner-only directory and file.
+        let fm = FileManager.default
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true,
+                               attributes: [.posixPermissions: 0o700])
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         try enc.encode(state).write(to: file, options: .atomic)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
 }
 

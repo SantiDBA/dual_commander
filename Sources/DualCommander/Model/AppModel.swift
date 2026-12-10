@@ -184,17 +184,50 @@ final class AppModel {
             Task { await pane.goUp() }
         } else if item.isDirectory && !item.isPackage {
             Task { await pane.navigate(to: item.path) }
-        } else if let ssh = pane.provider as? SSHProvider {
-            run("Downloading \(item.name)…") {
-                let dir = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("DualCommander-open-\(UUID().uuidString)")
-                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                let local = dir.appendingPathComponent(item.name)
-                try await ssh.download(item.path, to: local.path)
-                NSWorkspace.shared.open(local)
+        } else if pane.provider is SSHProvider {
+            if OpenSafety.isRisky(name: item.name, permissions: item.permissions) {
+                riskyOpen = (item, pane.provider)
+            } else {
+                downloadAndOpen(item, from: pane.provider)
             }
         } else {
             NSWorkspace.shared.open(URL(fileURLWithPath: item.path))
+        }
+    }
+
+    /// A remote file that could run code when opened, waiting for the user's decision.
+    var riskyOpen: (item: FileItem, provider: any FileSystemProvider)?
+
+    var riskyOpenMessage: String {
+        guard let r = riskyOpen else { return "" }
+        return "“\(r.item.name)” from \(r.provider.title) is an app, script, installer or executable. Opening it may run code from that server. macOS will still check it before it runs."
+    }
+
+    func confirmRiskyOpen() {
+        guard let r = riskyOpen else { return }
+        riskyOpen = nil
+        downloadAndOpen(r.item, from: r.provider)
+    }
+
+    /// "View as Text" from the risky-open prompt: registers an F3 viewer and returns its id.
+    func viewRiskyOpen() -> UUID? {
+        guard let r = riskyOpen else { return nil }
+        riskyOpen = nil
+        let v = ViewerRequest(provider: r.provider, path: r.item.path, name: r.item.name, size: r.item.size)
+        viewers[v.id] = v
+        return v.id
+    }
+
+    /// Downloads a remote file to a private temp folder, quarantines it so Gatekeeper checks
+    /// it, and opens it with its default app. The copy is removed when the app quits.
+    private func downloadAndOpen(_ item: FileItem, from provider: any FileSystemProvider) {
+        guard let ssh = provider as? SSHProvider else { return }
+        run("Downloading \(item.name)…") {
+            let dir = try TempFiles.shared.makeOpenDirectory()
+            let local = dir.appendingPathComponent(item.name)
+            try await ssh.download(item.path, to: local.path)
+            try Quarantine.mark(local)
+            NSWorkspace.shared.open(local)
         }
     }
 
@@ -419,7 +452,7 @@ final class AppModel {
     }
 
     private func validName(_ name: String) -> Bool {
-        if name.isEmpty || name == "." || name == ".." || name.contains("/") {
+        if name.isEmpty || name == "." || name == ".." || name.contains("/") || PathUtil.hasControlCharacters(name) {
             errorMessage = "“\(name)” is not a valid name."
             return false
         }

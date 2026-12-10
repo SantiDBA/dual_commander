@@ -156,4 +156,55 @@ extension SSHTransferIntegrationTests {
         let s = try await ssh.fileStamp(f)
         XCTAssertEqual(s.size, Int64(3 << 20))
     }
+
+    // SEC-1: downloads from a server are quarantined, recursively.
+    func testDownloadedItemsAreQuarantined() async throws {
+        try write("src/a.bin", mib: 1)
+        let script = root.appendingPathComponent("src/sub/run.command")
+        try Data("#!/bin/sh\necho hi\n".utf8).write(to: script)
+        XCTAssertEqual(chmod(script.path, 0o755), 0)
+        let src = dirItem(root.appendingPathComponent("src").path)
+        let size = try await Transfer.size(of: src, in: ssh)
+        let dest = root.appendingPathComponent("dl").path
+        try await Transfer.run(item: src, size: size, from: ssh, to: local, destination: dest,
+                               move: false, progress: TransferProgress())
+        for rel in ["dl", "dl/a.bin", "dl/sub", "dl/sub/run.command"] {
+            let v = Quarantine.value(root.appendingPathComponent(rel))
+            XCTAssertTrue(v?.hasPrefix("0081;") ?? false, "\(rel): \(v ?? "nil")")
+        }
+        XCTAssertNil(Quarantine.value(script), "the server-side original is untouched")
+    }
+
+    // SEC-3: a name with a newline is refused before sftp runs; nothing is executed.
+    func testControlCharacterNameIsRefusedAndRunsNothing() async throws {
+        // sftp's `!` runs locally in the current directory; a name cannot contain "/".
+        let tag = "dcmd-pwned-\(UUID().uuidString.prefix(8))"
+        let marker = (FileManager.default.currentDirectoryPath as NSString).appendingPathComponent(tag)
+        let evil = root.appendingPathComponent("src/x\n!touch \(tag)")
+        try Data("x".utf8).write(to: evil)
+        let item = FileItem(name: evil.lastPathComponent, path: evil.path, isDirectory: false, size: 1)
+        do {
+            try await Transfer.run(item: item, size: 1, from: ssh, to: local,
+                                   destination: root.appendingPathComponent("out").path,
+                                   move: false, progress: TransferProgress())
+            XCTFail("expected a control-character error")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("control character"), error.localizedDescription)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
+    }
+
+    // SEC-7: the remote provider refuses protected paths too.
+    func testRemoteDeleteRefusesProtectedPaths() async throws {
+        let home = try await ssh.homeDirectory()
+        for p in [home, "/tmp", "/", root.path + "/../x"] {
+            do {
+                try await ssh.delete([p], toTrash: false)
+                XCTFail("expected refusal for \(p)")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("Refusing"), error.localizedDescription)
+            }
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: home))
+    }
 }

@@ -10,6 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Needed when launched as a bare executable (`swift run`) rather than a .app bundle.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        // Leftover temp copies of a run that crashed or was killed.
+        DispatchQueue.global(qos: .utility).async { TempFiles.shared.purgeStale() }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -29,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         SSHMasterRegistry.shared.terminateAll()
+        TempFiles.shared.removeOwned()
     }
 }
 

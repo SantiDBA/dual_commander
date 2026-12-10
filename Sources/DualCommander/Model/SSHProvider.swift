@@ -178,17 +178,29 @@ actor SSHProvider: FileSystemProvider {
         "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    /// Double-quotes a path for an sftp batch command.
-    private func sftpQuote(_ s: String) -> String {
-        "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    /// Double-quotes a path for an sftp batch command. Batches are line-based, so a name with
+    /// a control character (newline above all) cannot be expressed and is refused.
+    nonisolated static func sftpQuote(_ s: String) throws -> String {
+        guard !PathUtil.hasControlCharacters(s) else {
+            throw AppError("“\((s as NSString).lastPathComponent.debugDescription.dropFirst().dropLast())” contains a control character and cannot be transferred over SFTP.")
+        }
+        return "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
 
     // MARK: FileSystemProvider
 
+    private var home: String?
+
     func homeDirectory() async throws -> String {
         let r = try await checked("pwd")
-        let home = r.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
-        return home.hasPrefix("/") ? home : "/"
+        let h = r.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
+        home = h.hasPrefix("/") ? h : "/"
+        return home!
+    }
+
+    private func cachedHome() async throws -> String {
+        if let home { return home }
+        return try await homeDirectory()
     }
 
     /// nil = not probed yet; false = remote `find` lacks -printf (BSD/macOS/busybox) → use perl.
@@ -289,8 +301,9 @@ actor SSHProvider: FileSystemProvider {
 
     func delete(_ paths: [String], toTrash: Bool) async throws {
         guard !paths.isEmpty else { return }
-        for p in paths where PathUtil.normalize(p) == "/" || p.isEmpty {
-            throw AppError("Refusing to delete \(p.isEmpty ? "an empty path" : "/")")
+        let home = try await cachedHome()
+        for p in paths where PathUtil.isProtectedFromDelete(p, home: home) {
+            throw AppError("Refusing to delete \(p.isEmpty ? "an empty path" : p)")
         }
         try await checked("rm -rf " + paths.map(sq).joined(separator: " "))
     }
@@ -335,11 +348,11 @@ actor SSHProvider: FileSystemProvider {
     }
 
     func upload(_ localPath: String, to remotePath: String) async throws {
-        try await sftpBatch(["put -r -p \(sftpQuote(localPath)) \(sftpQuote(remotePath))"])
+        try await sftpBatch(["put -r -p \(try Self.sftpQuote(localPath)) \(try Self.sftpQuote(remotePath))"])
     }
 
     func download(_ remotePath: String, to localPath: String) async throws {
-        try await sftpBatch(["get -r -p \(sftpQuote(remotePath)) \(sftpQuote(localPath))"])
+        try await sftpBatch(["get -r -p \(try Self.sftpQuote(remotePath)) \(try Self.sftpQuote(localPath))"])
     }
 }
 

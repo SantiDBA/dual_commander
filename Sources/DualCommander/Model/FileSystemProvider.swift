@@ -90,15 +90,15 @@ enum Transfer {
             try await polling(progress, interval: 0.5, sample: { localSize(destination) }) {
                 try await s.download(item.path, to: destination)
             }
+            // Files from a server are untrusted: Gatekeeper checks them before they run.
+            try Quarantine.mark(URL(fileURLWithPath: destination))
         case (is LocalProvider, let d as SSHProvider):
             try await polling(progress, interval: 1.0, sample: { try? await d.treeSize(destination) }) {
                 try await d.upload(item.path, to: destination)
             }
         case (let s as SSHProvider, let d as SSHProvider):
             // Different hosts: stage through a local temp directory. Each leg is half the bar.
-            let stage = FileManager.default.temporaryDirectory
-                .appendingPathComponent("DualCommander-stage-\(UUID().uuidString)")
-            try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+            let stage = try TempFiles.shared.makeStageDirectory()
             defer { try? FileManager.default.removeItem(at: stage) }
             let local = stage.appendingPathComponent(item.name).path
             try await polling(progress, interval: 0.5, sample: { localSize(local) }, map: { $0 / 2 }) {

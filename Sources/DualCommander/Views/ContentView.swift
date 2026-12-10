@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
     @FocusState private var focus: Side?
 
     var body: some View {
@@ -55,6 +56,15 @@ struct ContentView: View {
             Button("Cancel", role: .cancel) { model.cancelPendingTransfer() }
         } message: {
             Text(model.conflictMessage)
+        }
+        .alert("Open a file that can run code?", isPresented: Binding(
+            get: { model.riskyOpen != nil },
+            set: { if !$0 { model.riskyOpen = nil } })) {
+            Button("Cancel", role: .cancel) {}
+            Button("View as Text") { if let id = model.viewRiskyOpen() { openWindow(id: "viewer", value: id) } }
+            Button("Open Anyway", role: .destructive) { model.confirmRiskyOpen() }
+        } message: {
+            Text(model.riskyOpenMessage)
         }
         .alert("Error", isPresented: Binding(
             get: { model.errorMessage != nil },

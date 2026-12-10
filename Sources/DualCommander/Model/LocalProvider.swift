@@ -52,8 +52,10 @@ final class LocalProvider: FileSystemProvider, @unchecked Sendable {
     }
 
     func delete(_ paths: [String], toTrash: Bool) async throws {
+        for p in paths where PathUtil.isProtectedFromDelete(p, home: NSHomeDirectory()) {
+            throw AppError("Refusing to delete \(p.isEmpty ? "an empty path" : p)")
+        }
         for p in paths {
-            guard PathUtil.normalize(p) != "/" else { throw AppError("Refusing to delete /") }
             let url = URL(fileURLWithPath: p)
             if toTrash {
                 do {

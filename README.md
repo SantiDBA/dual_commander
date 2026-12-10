@@ -22,6 +22,7 @@ Requires macOS 14+ and the Xcode command-line tools. No third-party dependencies
 | ⏎ / double-click | Open folder / open file with default app (remote files are downloaded to a temp dir first) |
 | ⌫ / ⌘↑ | Parent folder |
 | F2 | Rename |
+| F3 | View the selected file (on a folder: open it) |
 | F5 | Copy selection to the other pane |
 | F6 | Move selection to the other pane |
 | F7 | New folder |
@@ -52,6 +53,15 @@ Copies and moves show bytes done/total, throughput and ETA in the bottom bar, wi
 - SFTP progress is sampled from the destination size (every 0.5 s locally, 1 s remotely), because `sftp` only prints its progress meter on a TTY.
 - Cancel terminates the `sftp`/`ssh` client (a same-host remote `cp` is killed through a pidfile) and removes the partially written destination item. Items finished before the cancel are kept; the source of a move is never deleted unless that item finished.
 
+## Viewer (F3)
+
+F3 opens the selected file in its own window, read-only. Local and remote files work the same way.
+
+- Text mode detects UTF-8 (BOM stripped), UTF-16 (BOM) and falls back to ISO Latin-1; a NUL byte marks the file as binary, which opens in Hex mode (`hexdump -C` layout).
+- Reads at most the first 8 MB (remote: `head -c` over the existing SSH connection); hex mode renders the first 1 MB. The header says when the view is truncated.
+- ⌘F opens the find bar; Wrap toggles line wrapping; Esc or ⌘W closes the window.
+- Only regular files open: sockets, FIFOs and devices are refused instead of blocking the read.
+
 ## Tests
 
 ```bash
@@ -67,9 +77,10 @@ scripts/test_sshd.sh stop
 - `Model/TransferProgress.swift` — thread-safe byte counter + UI snapshot (throughput, ETA)
 - `Model/LocalCopier.swift` — `copyfile(3)`-based local copy/move with progress and cancel
 - `Model/LocalProvider.swift` — FileManager-backed local disk
+- `Model/FileDocumentLoader.swift` — viewer helpers: text/binary classification, decoding, hex dump, capped local read
 - `Model/SSHProvider.swift` — SSH/SFTP provider (actor), process runner, `~/.ssh/config` host list
 - `Model/PaneModel.swift`, `Model/AppModel.swift` — pane state and file operations
-- `Views/` — SwiftUI panes, function bar, SFTP connect sheet
+- `Views/` — SwiftUI panes, function bar, SFTP connect sheet, `ViewerView` (F3 window)
 
 ## Known limitations
 
@@ -83,7 +94,7 @@ scripts/test_sshd.sh stop
 ## Roadmap ideas
 
 - Multiple tabs per pane
-- File viewer (F3) and quick editor (F4)
+- Quick editor (F4)
 - Search / filter in the current folder
 - Permissions (chmod) / owner editor, file info panel
 - Bookmarks / favorite locations, saved SSH connections

@@ -60,13 +60,13 @@ The review found:
 | SEC-8 | Temp copy cleanup | unit: stale (>24h) removed, fresh kept, instance dirs removed on quit | done (0bd89e2) |
 | SEC-9 | Store permissions | unit: file 0600, dir 0700 | done (0bd89e2) |
 | SEC-10 | Hardened-runtime signing | `codesign -dv` shows `flags=0x10000(runtime)`; app launches and connects | done (cd2c408); in-app authenticated connect not run (would write the real known_hosts) |
-| PERF-1 | Navigation generation token | unit: slow earlier listing never overwrites a newer one; provider switch drops old results | todo |
-| PERF-2 | Batched remote exists/size | one remote command for N items (integration) | todo |
-| PERF-3 | Cheaper progress sampling | single-file uploads sample with `stat`; directory sampling backs off | todo |
-| PERF-4 | Direct remote↔remote stream | tar pipe between hosts, no local staging (integration on the test sshd as two endpoints) | todo |
-| PERF-5 | Local list single lstat | unit: same results; one stat per entry | todo |
-| PERF-6 | Reload only affected panes | unit: ops reload panes on touched endpoint/dirs only | todo |
-| PERF-7 | Non-blocking Shell.run | handlers instead of blocked GCD threads; suite green | todo |
+| PERF-1 | Navigation generation token | unit: slow earlier listing never overwrites a newer one; provider switch drops old results | done (c6c02fb) |
+| PERF-2 | Batched remote exists/size | one remote command for N items (integration) | done (8350eac) |
+| PERF-3 | Cheaper progress sampling | single-file uploads sample with `stat`; directory sampling backs off | done (f8ed14b) |
+| PERF-4 | Direct remote↔remote stream | tar pipe between hosts, no local staging (integration on the test sshd as two endpoints) | done (4037cb7) |
+| PERF-5 | Local list single lstat | unit: same results; one stat per entry | done (d23c190) |
+| PERF-6 | Reload only affected panes | unit: ops reload panes on touched endpoint/dirs only | done (600b285) |
+| PERF-7 | Non-blocking Shell.run | handlers instead of blocked GCD threads; suite green | done (a6f9ab0) |
 | USE-1 | Operation queue | a copy started during another is queued and shown; connect/navigate not blocked | todo |
 | USE-2 | Per-item conflicts | Replace / Skip / Keep both / Replace if newer, apply to all | todo |
 | USE-3 | Continue on error + summary | failed items listed at the end with Retry | todo |
@@ -120,9 +120,19 @@ The review found:
   - SEC-10: RED `flags=0x2(adhoc)` → GREEN `flags=0x10002(adhoc,runtime)`, `codesign --verify --strict` ok; the hardened app launches and spawns ssh/ssh-keygen (it reached the host-key prompt).
   - Suite: 83 tests, 0 failures, about 11.5 s.
 - Security phase complete. Pending: manual check of the SEC-2 alert.
-- Next step: slice 3 (PERF-1 to PERF-7).
+- Slice 3 (PERF-1 to PERF-7), 2026-12-10. Each task was RED (build failed on the missing API, or a failing assertion) before GREEN.
+  - PERF-1: a generation token drops stale listings; a slow earlier listing never overwrites a newer one, and a provider switch drops old results.
+  - PERF-2: `existing` and `treeSizes` run one remote command per batch of 400 names (`remoteCommandCount` checked). The test sshd is macOS, so only the perl `treeSizes` branch is exercised; the GNU `find -printf` branch is untested.
+  - PERF-3: a single file samples with `stat`; remote directory sampling starts at 1 s and backs off ×1.5 to 5 s.
+  - PERF-4: SSH→SSH copy/move streams `tar` between the hosts with no local staging (`stagesMade` stays 0). Odd names, permissions, symlinks and a `-dash` name are kept. It falls back to staging when a host lacks tar or the item is renamed.
+  - PERF-5: same results as the old listing (oracle kept in the test); 1 `lstat` per plain entry. Warm timings, 5 runs: `/usr/bin` (924 entries) 7 ms vs 42 ms; `/System/Library/Frameworks` (305) 6 ms vs 11 ms.
+  - PERF-6: `PaneTouch` records the listings and trees an op changes; only panes on that endpoint showing them reload, including after a failed or cancelled op.
+  - PERF-7: `Shell.run` uses termination and readability handlers instead of blocking GCD threads.
+  - Suite: 107 tests, 0 failures, about 14.5 s.
+- Next step: slice 4 (USE-1 to USE-5).
 
 ## Log
 - 2026-12-10: doc created from the product review.
 - 2026-12-10: slice 1 done (SEC-1, 2, 3, 7, 8, 9) in 0bd89e2.
 - 2026-12-10: slice 2 done (SEC-4 b866e8a, SEC-6 e907ce3, SEC-5 13349f6, SEC-10 cd2c408).
+- 2026-12-10: slice 3 done (PERF-1 c6c02fb, PERF-2 8350eac, PERF-3 f8ed14b, PERF-4 4037cb7, PERF-5 d23c190, PERF-6 600b285, PERF-7 a6f9ab0).

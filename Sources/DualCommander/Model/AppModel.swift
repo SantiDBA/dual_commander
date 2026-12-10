@@ -492,6 +492,61 @@ final class AppModel {
         return PathUtil.normalize(String(cString: rp))
     }
 
+    // MARK: Quick Look and Copy Path (USE-11)
+
+    /// What the Quick Look panel shows; nil when it is closed.
+    struct QuickLookState: Equatable {
+        var urls: [URL]
+        var current: URL?
+    }
+    var quickLook: QuickLookState?
+    /// Remote files larger than this are not downloaded for a preview.
+    var quickLookMaxRemoteBytes: Int64 = 50 * 1024 * 1024
+
+    /// ⌘Y: previews the marked or selected items, or closes the preview. Local items are
+    /// shown in place; remote files are downloaded (quarantined) like Open does.
+    func toggleQuickLook() {
+        if quickLook != nil { quickLook = nil; return }
+        let pane = activePane
+        let items = pane.selectedItems
+        guard !items.isEmpty else { return }
+        guard pane.provider.isRemote else {
+            let urls = items.map { URL(fileURLWithPath: $0.path) }
+            quickLook = QuickLookState(urls: urls, current: urls.first)
+            return
+        }
+        guard let ssh = pane.provider as? SSHProvider else { return }
+        let limit = quickLookMaxRemoteBytes
+        let files = items.filter { !$0.isDirectory && $0.size <= limit }
+        guard !files.isEmpty else {
+            errorMessage = "Quick Look previews remote files up to "
+                + ByteCountFormatter.string(fromByteCount: limit, countStyle: .file) + "; folders are not previewed."
+            return
+        }
+        run("Preparing preview…") { [weak self] in
+            let dir = try TempFiles.shared.makeOpenDirectory()
+            var urls: [URL] = []
+            for f in files {
+                let local = dir.appendingPathComponent(f.name)
+                try await ssh.download(f.path, to: local.path)
+                try Quarantine.mark(local)
+                urls.append(local)
+            }
+            self?.quickLook = QuickLookState(urls: urls, current: urls.first)
+        }
+    }
+
+    /// ⌥⌘C: puts the full paths of the given items (default: marked or selected ones in the
+    /// active pane) on the pasteboard, one per line. Returns false when there is nothing to copy.
+    @discardableResult
+    func copyPaths(_ items: [FileItem]? = nil, to pasteboard: NSPasteboard = .general) -> Bool {
+        let list = (items ?? activePane.selectedItems).filter { !$0.isParent }
+        guard !list.isEmpty else { return false }
+        pasteboard.clearContents()
+        pasteboard.setString(list.map(\.path).joined(separator: "\n"), forType: .string)
+        return true
+    }
+
     // MARK: Drag and drop (USE-10)
 
     /// Files dropped from Finder, another app, or a local pane. Copies unless `move`.

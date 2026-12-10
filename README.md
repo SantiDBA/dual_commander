@@ -24,6 +24,8 @@ Requires macOS 14+ and the Xcode command-line tools. No third-party dependencies
 | F2 | Rename |
 | F3 | View the selected file (on a folder: open it) |
 | F4 | Edit the selected text file (on a folder: open it) |
+| ⌘Y | Quick Look the marked/selected items (remote files up to 50 MB are downloaded first, quarantined) |
+| ⌥⌘C | Copy the full paths of the marked/selected items (also in the context menu) |
 | F5 | Copy selection to the other pane |
 | F6 | Move selection to the other pane |
 | F7 | New folder |

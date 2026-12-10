@@ -1,3 +1,4 @@
+import QuickLook
 import SwiftUI
 
 struct ContentView: View {
@@ -21,6 +22,11 @@ struct ContentView: View {
         .onChange(of: focus) { _, new in if let new { model.active = new } }
         .onChange(of: model.active) { _, new in if focus != new { focus = new } }
         .onChange(of: model.session) { _, _ in model.saveSession() }
+        .quickLookPreview(Binding(get: { model.quickLook?.current },
+                                  set: { url in
+                                      if let url { model.quickLook?.current = url } else { model.quickLook = nil }
+                                  }),
+                          in: model.quickLook?.urls ?? [])
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await model.refreshRemotePanes() }
         }

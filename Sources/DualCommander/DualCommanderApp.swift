@@ -83,6 +83,10 @@ struct CommanderCommands: Commands {
                 .keyboardShortcut(.function(3), modifiers: [])
             Button("Edit") { if let id = model.requestEdit() { openWindow(id: "editor", value: id) } }
                 .keyboardShortcut(.function(4), modifiers: [])
+            Button("Quick Look") { model.toggleQuickLook() }
+                .keyboardShortcut("y", modifiers: .command)
+            Button("Copy Path") { model.copyPaths() }
+                .keyboardShortcut("c", modifiers: [.command, .option])
             Button("Rename…") { model.requestRename() }
                 .keyboardShortcut(.function(2), modifiers: [])
             Button("Copy to Other Pane") { model.copySelection() }

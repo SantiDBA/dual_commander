@@ -355,7 +355,7 @@ struct PaneView: View {
                                  isRemote: pane.provider.isRemote)
     }
 
-        /// One printable character that is not a marking key (Space, +, -, *).
+    /// One printable character that is not a marking key (Space, +, -, *).
     static func isTypeAheadKey(_ chars: String) -> Bool {
         guard chars.count == 1, !"+-* ".contains(chars) else { return false }
         let printable = CharacterSet.alphanumerics.union(.punctuationCharacters).union(.symbols)
@@ -372,6 +372,7 @@ struct PaneView: View {
             Button("Move to Other Pane (F6)") { model.active = pane.side; model.moveSelection() }
             Button("Rename… (F2)") { model.active = pane.side; model.requestRename() }.disabled(items.count != 1)
             Divider()
+            Button("Copy Path (⌥⌘C)") { model.copyPaths(items.sorted { $0.name < $1.name }) }
             if !pane.provider.isRemote, items.count == 1 {
                 Button("Reveal in Finder") { model.revealInFinder(items[0]) }
             }

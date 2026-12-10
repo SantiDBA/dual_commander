@@ -563,42 +563,37 @@ struct ProcessResult: Sendable {
 }
 
 enum Shell {
-    private final class Box: @unchecked Sendable { var data = Data() }
-
     /// Runs a process to completion. Cancelling the calling task terminates the
     /// process and throws `CancellationError`.
+    ///
+    /// Nothing blocks a thread while the process runs: output arrives through readability
+    /// handlers, input is written as the pipe accepts it, and exit through the termination
+    /// handler. Many concurrent commands therefore never exhaust the GCD thread pool.
     static func run(_ executable: String, _ args: [String], input: Data? = nil) async throws -> ProcessResult {
+        try Task.checkCancellation()
         let p = Process()
         p.executableURL = URL(fileURLWithPath: executable)
         p.arguments = args
         let result: ProcessResult = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { cont in
-                DispatchQueue.global(qos: .userInitiated).async {
-                    let out = Pipe(), err = Pipe(), inp = Pipe()
-                    p.standardOutput = out
-                    p.standardError = err
-                    p.standardInput = input == nil ? FileHandle.nullDevice : inp
-                    do { try p.run() } catch { cont.resume(throwing: error); return }
-
-                    let errBox = Box()
-                    let group = DispatchGroup()
-                    group.enter()
-                    DispatchQueue.global().async {
-                        errBox.data = err.fileHandleForReading.readDataToEndOfFile()
-                        group.leave()
-                    }
-                    if let input {
-                        DispatchQueue.global().async {
-                            inp.fileHandleForWriting.write(input)
-                            try? inp.fileHandleForWriting.close()
-                        }
-                    }
-                    let outData = out.fileHandleForReading.readDataToEndOfFile()
-                    group.wait()
-                    p.waitUntilExit()
-                    cont.resume(returning: ProcessResult(status: p.terminationStatus, stdout: outData,
-                                                         stderr: String(decoding: errBox.data, as: UTF8.self)))
+                let run = Collector(cont)
+                let out = Pipe(), err = Pipe()
+                p.standardOutput = out
+                p.standardError = err
+                run.read(out.fileHandleForReading, into: \.out)
+                run.read(err.fileHandleForReading, into: \.err)
+                var inp: Pipe?
+                if input != nil { inp = Pipe(); p.standardInput = inp } else { p.standardInput = FileHandle.nullDevice }
+                p.terminationHandler = { run.exited($0.terminationStatus) }
+                do {
+                    try p.run()
+                } catch {
+                    out.fileHandleForReading.readabilityHandler = nil
+                    err.fileHandleForReading.readabilityHandler = nil
+                    run.fail(error)
+                    return
                 }
+                if let inp, let input { Writer.start(inp.fileHandleForWriting, input) }
             }
         } onCancel: {
             Self.terminate(p)
@@ -606,6 +601,82 @@ enum Shell {
         // Covers a cancel that raced with process launch.
         if Task.isCancelled { throw CancellationError() }
         return result
+    }
+
+    /// Gathers stdout, stderr and the exit status; resumes once all three are in.
+    private final class Collector: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cont: CheckedContinuation<ProcessResult, Error>?
+        var out = Data(), err = Data()
+        private var open = 2
+        private var status: Int32?
+
+        init(_ c: CheckedContinuation<ProcessResult, Error>) { cont = c }
+
+        func read(_ h: FileHandle, into field: ReferenceWritableKeyPath<Collector, Data>) {
+            h.readabilityHandler = { [self] h in
+                let chunk = h.availableData
+                lock.lock()
+                if chunk.isEmpty {
+                    h.readabilityHandler = nil
+                    open -= 1
+                } else {
+                    self[keyPath: field].append(chunk)
+                }
+                let done = finishLocked()
+                lock.unlock()
+                done?()
+            }
+        }
+
+        func exited(_ s: Int32) {
+            lock.lock(); status = s; let done = finishLocked(); lock.unlock(); done?()
+        }
+
+        func fail(_ error: Error) {
+            lock.lock(); let c = cont; cont = nil; lock.unlock()
+            c?.resume(throwing: error)
+        }
+
+        /// Caller holds the lock; returns the resume to run after unlocking.
+        private func finishLocked() -> (() -> Void)? {
+            guard open == 0, let status, let c = cont else { return nil }
+            cont = nil
+            let r = ProcessResult(status: status, stdout: out, stderr: String(decoding: err, as: UTF8.self))
+            return { c.resume(returning: r) }
+        }
+    }
+
+    /// Feeds `data` into a pipe without blocking: non-blocking writes from the writeability
+    /// handler. A reader that exits early just ends the write (no SIGPIPE).
+    private final class Writer: @unchecked Sendable {
+        private let data: Data
+        private var offset = 0
+
+        private init(_ d: Data) { data = d }
+
+        static func start(_ h: FileHandle, _ data: Data) {
+            let fd = h.fileDescriptor
+            _ = fcntl(fd, F_SETNOSIGPIPE, 1)
+            _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+            let w = Writer(data)
+            if data.isEmpty { try? h.close(); return }
+            h.writeabilityHandler = { h in
+                if w.pump(fd) { h.writeabilityHandler = nil; try? h.close() }
+            }
+        }
+
+        /// Writes what the pipe takes; true when finished (all written or the reader is gone).
+        private func pump(_ fd: Int32) -> Bool {
+            while offset < data.count {
+                let n = data.withUnsafeBytes { buf in
+                    Darwin.write(fd, buf.baseAddress! + offset, data.count - offset)
+                }
+                if n > 0 { offset += n; continue }
+                return !(n < 0 && (errno == EAGAIN || errno == EINTR))
+            }
+            return true
+        }
     }
 
     private static func terminate(_ p: Process) {

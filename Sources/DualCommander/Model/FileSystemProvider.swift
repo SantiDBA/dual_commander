@@ -105,7 +105,9 @@ enum Transfer {
                     else { try LocalCopier.copy(from, to: destination, progress: progress) }
                 }
             case let ssh as SSHProvider where !move:
-                try await polling(progress, interval: 1.0, sample: { try? await ssh.treeSize(destination) }) {
+                let dir = item.isDirectory && !item.isSymlink
+                try await polling(progress, schedule: sampleSchedule(remote: true, directory: dir),
+                                  sample: remoteSampler(ssh, destination, directory: dir)) {
                     try await ssh.copyWithin(item.path, to: destination)
                 }
             default:
@@ -116,13 +118,16 @@ enum Transfer {
 
         switch (src, dst) {
         case (let s as SSHProvider, is LocalProvider):
-            try await polling(progress, interval: 0.5, sample: { localSize(destination) }) {
+            try await polling(progress, schedule: sampleSchedule(remote: false, directory: item.isDirectory),
+                              sample: { localSize(destination) }) {
                 try await s.download(item.path, to: destination)
             }
             // Files from a server are untrusted: Gatekeeper checks them before they run.
             try Quarantine.mark(URL(fileURLWithPath: destination))
         case (is LocalProvider, let d as SSHProvider):
-            try await polling(progress, interval: 1.0, sample: { try? await d.treeSize(destination) }) {
+            let dir = item.isDirectory && !item.isSymlink
+            try await polling(progress, schedule: sampleSchedule(remote: true, directory: dir),
+                              sample: remoteSampler(d, destination, directory: dir)) {
                 try await d.upload(item.path, to: destination)
             }
         case (let s as SSHProvider, let d as SSHProvider):
@@ -130,10 +135,13 @@ enum Transfer {
             let stage = try TempFiles.shared.makeStageDirectory()
             defer { try? FileManager.default.removeItem(at: stage) }
             let local = stage.appendingPathComponent(item.name).path
-            try await polling(progress, interval: 0.5, sample: { localSize(local) }, map: { $0 / 2 }) {
+            try await polling(progress, schedule: sampleSchedule(remote: false, directory: item.isDirectory),
+                              sample: { localSize(local) }, map: { $0 / 2 }) {
                 try await s.download(item.path, to: local)
             }
-            try await polling(progress, interval: 1.0, sample: { try? await d.treeSize(destination) },
+            let dir = item.isDirectory && !item.isSymlink
+            try await polling(progress, schedule: sampleSchedule(remote: true, directory: dir),
+                              sample: remoteSampler(d, destination, directory: dir),
                               map: { size / 2 + $0 / 2 }) {
                 try await d.upload(local, to: destination)
             }
@@ -148,14 +156,51 @@ enum Transfer {
 
     private static func localSize(_ path: String) -> Int64? { LocalCopier.treeSize(path) }
 
+    /// Seconds between progress samples. Remote trees are walked with `find`, which gets
+    /// costly on big copies, so their interval grows ×1.5 up to 5 s.
+    struct SampleSchedule: Sendable {
+        var interval: Double
+        let growth: Double
+        let maximum: Double
+
+        mutating func next() -> Double {
+            let now = interval
+            interval = min(interval * growth, maximum)
+            return now
+        }
+    }
+
+    enum SampleKind: Equatable { case stat, tree }
+
+    /// A single remote file is sampled with one `stat`; a remote directory needs a tree walk.
+    static func sampleKind(remote: Bool, directory: Bool) -> SampleKind {
+        directory ? .tree : .stat
+    }
+
+    static func sampleSchedule(remote: Bool, directory: Bool) -> SampleSchedule {
+        remote && directory
+            ? SampleSchedule(interval: 1.0, growth: 1.5, maximum: 5.0)
+            : SampleSchedule(interval: 0.5, growth: 1, maximum: 0.5)
+    }
+
+    /// Polls the size of `path` on a remote host as cheaply as its kind allows.
+    private static func remoteSampler(_ ssh: SSHProvider, _ path: String,
+                                      directory: Bool) -> @Sendable () async -> Int64? {
+        switch sampleKind(remote: true, directory: directory) {
+        case .stat: return { try? await ssh.fileStamp(path).size }
+        case .tree: return { try? await ssh.treeSize(path) }
+        }
+    }
+
     /// Runs `op` while a background poller samples the destination size into `progress`.
-    private static func polling(_ progress: TransferProgress, interval: Double,
+    private static func polling(_ progress: TransferProgress, schedule: SampleSchedule,
                                 sample: @escaping @Sendable () async -> Int64?,
                                 map: @escaping @Sendable (Int64) -> Int64 = { $0 },
                                 _ op: () async throws -> Void) async throws {
         let poller = Task.detached {
+            var schedule = schedule
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                try? await Task.sleep(nanoseconds: UInt64(schedule.next() * 1_000_000_000))
                 if Task.isCancelled { break }
                 if let v = await sample(), !Task.isCancelled { progress.setCurrent(map(v)) }
             }

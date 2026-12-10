@@ -33,6 +33,12 @@ struct PaneView: View {
     private var header: some View {
         HStack(spacing: 6) {
             sourceMenu
+            Button { Task { await pane.goBack() } } label: { Image(systemName: "chevron.left") }
+                .disabled(!pane.canGoBack)
+                .help("Back (⌘[)")
+            Button { Task { await pane.goForward() } } label: { Image(systemName: "chevron.right") }
+                .disabled(!pane.canGoForward)
+                .help("Forward (⌘])")
             TextField("Path", text: $pane.pathField)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(.body, design: .monospaced))

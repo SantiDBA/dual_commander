@@ -97,6 +97,12 @@ struct CommanderCommands: Commands {
                 .keyboardShortcut("r", modifiers: .command)
             Button("Parent Folder") { Task { await model.activePane.goUp() } }
                 .keyboardShortcut(.upArrow, modifiers: .command)
+            Button("Back") { Task { await model.activePane.goBack() } }
+                .keyboardShortcut("[", modifiers: .command)
+                .disabled(!model.activePane.canGoBack)
+            Button("Forward") { Task { await model.activePane.goForward() } }
+                .keyboardShortcut("]", modifiers: .command)
+                .disabled(!model.activePane.canGoForward)
             Button("Toggle Hidden Files") { model.activePane.showHidden.toggle() }
                 .keyboardShortcut(".", modifiers: [.command, .shift])
             Button("Filter…") { model.focusFilter = model.active }

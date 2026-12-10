@@ -62,7 +62,8 @@ final class PaneModel {
     /// one started is stale and dropped, so a slow folder never replaces the one now shown.
     private var generation = 0
 
-    func navigate(to newPath: String, select: String? = nil, keepSelection: Bool = false) async {
+    func navigate(to newPath: String, select: String? = nil, keepSelection: Bool = false,
+                  record: Bool = true) async {
         generation += 1
         let gen = generation
         isLoading = true
@@ -72,7 +73,11 @@ final class PaneModel {
             let list = try await provider.list(target)
             guard gen == generation else { return }
             let previous = selection
-            if target != path { marked = []; filterText = "" }
+            if target != path {
+                marked = []
+                filterText = ""
+                if record { remember(path) }
+            }
             path = target
             pathField = target
             allItems = list
@@ -115,10 +120,42 @@ final class PaneModel {
         selection = []
         marked = []
         filterText = ""
+        backStack = []
+        forwardStack = []
         let start = initialPath.flatMap { $0.isEmpty ? nil : PathUtil.resolve($0, base: home, home: home) } ?? home
-        await navigate(to: start)
-        if loadError != nil && start != home { await navigate(to: home) }
+        await navigate(to: start, record: false)
+        if loadError != nil && start != home { await navigate(to: home, record: false) }
         if old.endpointID != p.endpointID || old.isRemote { await old.close() }
+    }
+
+    // MARK: History
+
+    /// Folders left by navigating (newest last); cleared when the provider changes.
+    private var backStack: [String] = []
+    private var forwardStack: [String] = []
+    static let historyLimit = 100
+
+    var canGoBack: Bool { !backStack.isEmpty }
+    var canGoForward: Bool { !forwardStack.isEmpty }
+
+    private func remember(_ old: String) {
+        backStack.append(old)
+        if backStack.count > Self.historyLimit { backStack.removeFirst() }
+        forwardStack = []
+    }
+
+    func goBack() async {
+        guard let target = backStack.popLast() else { return }
+        let from = path
+        await navigate(to: target, select: PathUtil.parent(from) == target ? from : nil, record: false)
+        if path != from { forwardStack.append(from) } else { backStack.append(target) }
+    }
+
+    func goForward() async {
+        guard let target = forwardStack.popLast() else { return }
+        let from = path
+        await navigate(to: target, record: false)
+        if path != from { backStack.append(from) } else { forwardStack.append(target) }
     }
 
     // MARK: Marks

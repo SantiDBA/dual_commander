@@ -39,7 +39,7 @@ The review found:
   - Tests inject a temp known_hosts file and a trust handler.
 - **SEC-6 per-user paths:**
   - ControlPath and workdir live in `$TMPDIR/dcmd-<8hex>/`, mode 0700, socket path under 104 bytes.
-  - The remote pidfile is created with `umask 077; set -C`, so an existing file or symlink fails instead of being followed.
+  - The remote copy pidfile comes from remote `umask 077; mktemp` (created exclusively, 0600, unpredictable name) instead of a fixed `/tmp` name.
 - **SEC-7 protected paths:** `PathUtil.isProtectedFromDelete(path, home:)` refuses `/`, top-level directories, home, home's parent, empty paths and raw `..` components. Both providers enforce it, which also covers Replace.
 - **SEC-8 temp cleanup:** `TempFiles` owns the `DualCommander-open-*` and `-stage-*` dirs.
   - This instance's open dirs are removed on quit.
@@ -53,13 +53,13 @@ The review found:
 | SEC-1 | Quarantine downloads | unit: mark sets xattr on file + nested items; integration: SFTP download is quarantined | done (0bd89e2) |
 | SEC-2 | Confirm risky remote open | unit: classifier (extensions, exec bit, folders/packages); manual: alert, Cancel default | done (0bd89e2); manual alert check pending |
 | SEC-3 | Control chars in names | unit: validName + sftp quoting reject `\n`/`\r`/`\0`/DEL; integration: transfer of such a name fails with a clear error and runs nothing | done (0bd89e2) |
-| SEC-4 | Password via one-shot FIFO | unit: first reader gets secret, second fails, finish() without reader returns and unlinks | todo |
-| SEC-5 | Host-key fingerprint prompt | integration: unknown → handler gets fingerprint == `ssh-keygen -lf` of host key; reject → error, file unchanged; accept → saved, 2nd connect no prompt; changed key → "changed" error | todo |
-| SEC-6 | Per-user ControlPath; safe pidfile | integration: socket dir 0700 under $TMPDIR, path < 104 B; existing copy-cancel tests pass | todo |
+| SEC-4 | Password via one-shot FIFO | unit: first reader gets secret, second fails, finish() without reader returns and unlinks | done (b866e8a) |
+| SEC-5 | Host-key fingerprint prompt | integration: unknown → handler gets fingerprint == `ssh-keygen -lf` of host key; reject → error, file unchanged; accept → saved, 2nd connect no prompt; changed key → "changed" error | done (13349f6) |
+| SEC-6 | Per-user ControlPath; safe pidfile | integration: socket dir 0700 under $TMPDIR, path < 104 B; existing copy-cancel tests pass | done (e907ce3) |
 | SEC-7 | Protected delete paths | unit: /, /etc, home, /Users, `..` refused; normal paths allowed; both providers enforce | done (0bd89e2) |
 | SEC-8 | Temp copy cleanup | unit: stale (>24h) removed, fresh kept, instance dirs removed on quit | done (0bd89e2) |
 | SEC-9 | Store permissions | unit: file 0600, dir 0700 | done (0bd89e2) |
-| SEC-10 | Hardened-runtime signing | `codesign -dv` shows `flags=0x10000(runtime)`; app launches and connects | todo |
+| SEC-10 | Hardened-runtime signing | `codesign -dv` shows `flags=0x10000(runtime)`; app launches and connects | done (cd2c408); in-app authenticated connect not run (would write the real known_hosts) |
 | PERF-1 | Navigation generation token | unit: slow earlier listing never overwrites a newer one; provider switch drops old results | todo |
 | PERF-2 | Batched remote exists/size | one remote command for N items (integration) | todo |
 | PERF-3 | Cheaper progress sampling | single-file uploads sample with `stat`; directory sampling backs off | todo |
@@ -112,8 +112,17 @@ The review found:
   - GREEN: `swift test` with the test sshd ran 73 tests, 0 failures, in about 6.7 s.
   - Integration checks: a downloaded tree is quarantined at every level; a `x\n!touch dcmd-pwned-*` name is refused and creates no marker; remote delete refuses home, `/tmp`, `/` and `..` paths.
   - Pending: manual check of the SEC-2 alert.
-- Next step: slice 2 (SEC-4, SEC-5, SEC-6, SEC-10).
+- Slice 2 (b866e8a, e907ce3, 13349f6, cd2c408), 2026-12-10:
+  - SEC-4: the environment carries only the FIFO path; the secret is readable once, then the pipe is unlinked.
+  - SEC-6: control socket, askpass and log live in a verified 0700 `$TMPDIR/dcmd-<8hex>/` dir; the socket path stays under 104 bytes.
+  - SEC-5: RED was the build failing on the missing `HostKeyPrompt`/`trustHostKey` API. GREEN: unknown key → handler gets the `ssh-keygen -lf` fingerprint; reject or no handler → error and the file is unchanged; trust → saved and the 2nd connect has no prompt; changed key → "has changed" error.
+  - SEC-5 manual (app + test sshd): the prompt shows the fingerprint and the target file; Cancel leaves `~/.ssh/known_hosts` with 0 `[127.0.0.1]:2222` entries and shows the error in the sheet. That error area used to collapse to zero height; it is fixed with a minimum height.
+  - SEC-10: RED `flags=0x2(adhoc)` → GREEN `flags=0x10002(adhoc,runtime)`, `codesign --verify --strict` ok; the hardened app launches and spawns ssh/ssh-keygen (it reached the host-key prompt).
+  - Suite: 83 tests, 0 failures, about 11.5 s.
+- Security phase complete. Pending: manual check of the SEC-2 alert.
+- Next step: slice 3 (PERF-1 to PERF-7).
 
 ## Log
 - 2026-12-10: doc created from the product review.
 - 2026-12-10: slice 1 done (SEC-1, 2, 3, 7, 8, 9) in 0bd89e2.
+- 2026-12-10: slice 2 done (SEC-4 b866e8a, SEC-6 e907ce3, SEC-5 13349f6, SEC-10 cd2c408).

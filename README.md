@@ -47,6 +47,7 @@ connection per pane is opened and every listing/command/transfer is multiplexed 
 - Auth: keys/agent by default; an optional password is passed to the master via `SSH_ASKPASS`; it stays in memory only, unless you choose to remember it in the Keychain for a saved connection.
 - Identity file: an optional private key (`IdentityFile`), chosen with Choose… (starts in `~/.ssh`).
 - Jump host: optional `[user@]host[:port]`; the connection is tunnelled through it with the app's own `ProxyCommand` (`ssh -W`), so the jump hop gets the same strict host-key checking. The jump hop uses keys/agent only (no password prompt); if its host key is not yet known, connect to the jump host directly once to trust it.
+- Lost connection: when the SSH master ends after it worked (network drop, sleep, server restart), the pane shows "connection lost" with a Reconnect button. Nothing reconnects silently, so a new host-key prompt or login never appears in the middle of an operation.
 - Unknown host keys are accepted on first connect (`StrictHostKeyChecking=accept-new`); changed keys are rejected.
 - Listing uses GNU `find -printf`; hosts without it (macOS/BSD) fall back to `perl`.
 - Copy/move between two different hosts is staged through a local temp directory.

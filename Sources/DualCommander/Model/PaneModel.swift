@@ -36,6 +36,9 @@ final class PaneModel {
     }
     private(set) var isLoading = false
     var loadError: String?
+    /// The remote connection behind this pane was lost (USE-13); the footer offers Reconnect.
+    private(set) var connectionLost = false
+    func markConnectionLost() { connectionLost = true }
 
     init(side: Side) { self.side = side }
 
@@ -83,6 +86,7 @@ final class PaneModel {
             updateWatcher()
             allItems = list
             loadError = nil
+            connectionLost = false
             applySort()
             marked.formIntersection(allItems.map(\.id))
             if let select {
@@ -96,6 +100,7 @@ final class PaneModel {
         } catch {
             guard gen == generation else { return }
             loadError = error.localizedDescription
+            connectionLost = error is ConnectionLostError
             pathField = path
         }
     }
@@ -152,6 +157,7 @@ final class PaneModel {
         selection = []
         marked = []
         filterText = ""
+        connectionLost = false
         backStack = []
         forwardStack = []
         let start = initialPath.flatMap { $0.isEmpty ? nil : PathUtil.resolve($0, base: home, home: home) } ?? home

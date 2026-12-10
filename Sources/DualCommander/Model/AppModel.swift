@@ -75,8 +75,8 @@ final class AppModel {
         right.autoRefresh = true
         // Remote panes reopen in the background; on failure they stay on the local home.
         if let plans {
-            reconnect(.left, plans.0)
-            reconnect(.right, plans.1)
+            restore(.left, plans.0)
+            restore(.right, plans.1)
         }
     }
 
@@ -89,7 +89,7 @@ final class AppModel {
         return NSHomeDirectory()
     }
 
-    private func reconnect(_ side: Side, _ plan: PaneRestore) {
+    private func restore(_ side: Side, _ plan: PaneRestore) {
         switch plan {
         case .saved(let c, let path):
             var c = c
@@ -101,6 +101,27 @@ final class AppModel {
             }
         case .local, .localHome:
             break
+        }
+    }
+
+    /// Panes whose SSH master is gone offer Reconnect.
+    private func markLostPanes() async {
+        for p in [left, right] {
+            if let ssh = p.provider as? SSHProvider, await ssh.isConnectionLost { p.markConnectionLost() }
+        }
+    }
+
+    /// Reconnects a pane whose connection was lost and re-lists its folder (USE-13).
+    func reconnect(side: Side) {
+        let pane = pane(side)
+        guard let ssh = pane.provider as? SSHProvider else { return }
+        run("Reconnecting to \(ssh.title)…", lane: .connect) { [self] in
+            try await ssh.reconnect()
+            await pane.reload()
+            // The other pane may show the same connection.
+            for p in [left, right] where p !== pane && p.provider.endpointID == ssh.endpointID && p.connectionLost {
+                await p.reload()
+            }
         }
     }
 
@@ -197,6 +218,7 @@ final class AppModel {
                 // User cancelled: nothing to report.
             } catch {
                 errorMessage = error.localizedDescription
+                if error is ConnectionLostError { await markLostPanes() }
             }
             jobs.removeAll { $0.id == id }
             jobTasks[id] = nil

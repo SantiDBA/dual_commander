@@ -73,6 +73,16 @@ struct JumpHost: Equatable, Sendable {
     }
 }
 
+/// The master connection ended after it had worked (network drop, sleep, server restart).
+/// Nothing reconnects silently: a new master could prompt for a host key or re-authenticate
+/// in the middle of an operation, so the user chooses Reconnect.
+struct ConnectionLostError: LocalizedError, Sendable {
+    let display: String
+    var errorDescription: String? {
+        "The connection to \(display) was lost. Choose Reconnect in the pane to connect again."
+    }
+}
+
 /// A server's host key that is not in known_hosts yet, offered to the user before trusting it.
 struct HostKeyPrompt: Sendable {
     /// What the user typed (alias or host, with port when not 22).
@@ -209,13 +219,55 @@ actor SSHProvider: FileSystemProvider {
 
     func connect() async throws { try await ensureMaster() }
 
+    /// True once a working master ended; cleared by `reconnect()`.
+    private(set) var isConnectionLost = false
+    private var everConnected = false
+
+    /// The running master's pid (tests use it to simulate a dropped connection).
+    var masterProcessIdentifier: Int32? {
+        guard let m = master, m.isRunning else { return nil }
+        return m.processIdentifier
+    }
+
+    /// Drops the old master, if any, and connects again with the same settings.
+    func reconnect() async throws {
+        if let m = master {
+            if m.isRunning { m.terminate() }
+            SSHMasterRegistry.shared.remove(m)
+        }
+        master = nil
+        everConnected = false
+        isConnectionLost = false
+        do {
+            try await ensureMaster()
+        } catch {
+            everConnected = true   // still lost: Reconnect stays offered
+            isConnectionLost = true
+            throw error
+        }
+    }
+
     private func ensureMaster() async throws {
         if let m = master, m.isRunning { return }
+        if everConnected { throw connectionDropped() }
         if let t = connecting { return try await t.value }
         let t = Task { try await self.startMaster() }
         connecting = t
         defer { connecting = nil }
         try await t.value
+        everConnected = true
+    }
+
+    private func connectionDropped() -> ConnectionLostError {
+        if let m = master { SSHMasterRegistry.shared.remove(m) }
+        master = nil
+        isConnectionLost = true
+        return ConnectionLostError(display: info.display)
+    }
+
+    /// ssh exits 255 when the connection fails; with the master gone that is a lost connection.
+    private func checkLost(_ r: ProcessResult) throws {
+        if r.status == 255, everConnected, master?.isRunning != true { throw connectionDropped() }
     }
 
     private func startMaster() async throws {
@@ -379,6 +431,7 @@ actor SSHProvider: FileSystemProvider {
             SSHMasterRegistry.shared.remove(m)
         }
         master = nil
+        everConnected = false
         if ownsControlDirectory {
             try? FileManager.default.removeItem(at: controlDirectory)
             ownsControlDirectory = false
@@ -393,7 +446,9 @@ actor SSHProvider: FileSystemProvider {
     private func runRemote(_ command: String, input: Data? = nil) async throws -> ProcessResult {
         try await ensureMaster()
         remoteCommandCount += 1
-        return try await Shell.run(Self.ssh, muxOptions + ["--", info.host, command], input: input)
+        let r = try await Shell.run(Self.ssh, muxOptions + ["--", info.host, command], input: input)
+        try checkLost(r)
+        return r
     }
 
     @discardableResult
@@ -411,6 +466,7 @@ actor SSHProvider: FileSystemProvider {
         let input = commands.joined(separator: "\n") + "\n"
         let r = try await Shell.run(Self.sftp, muxOptions + ["-b", "-", "--", info.host],
                                     input: Data(input.utf8))
+        try checkLost(r)
         guard r.status == 0 else {
             throw AppError(r.stderr.isEmpty ? "sftp failed (status \(r.status))" : r.stderrTrimmed)
         }

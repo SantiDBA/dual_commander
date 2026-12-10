@@ -398,6 +398,11 @@ struct PaneView: View {
                     .foregroundStyle(.red)
                     .lineLimit(1)
                     .help(err)
+                if pane.connectionLost {
+                    Button("Reconnect") { model.reconnect(side: pane.side) }
+                        .controlSize(.small)
+                        .disabled(model.isBusy)
+                }
             } else {
                 Text(pane.summary).foregroundStyle(.secondary)
             }

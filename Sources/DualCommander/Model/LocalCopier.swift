@@ -5,6 +5,29 @@ import Foundation
 /// so permissions, timestamps, xattrs, ACLs and symlinks are preserved like Finder.
 enum LocalCopier {
     /// Sum of regular-file sizes under `path` (symlinks are not followed). 0 if missing.
+    /// Files (any non-directory, symlinks included and never followed), folders and bytes of
+    /// regular files under `paths`. Missing paths add nothing. Stops early when cancelled.
+    static func treeSummary(_ paths: [String]) -> TreeSummary {
+        var out = TreeSummary()
+        var st = stat()
+        func add(_ path: String) -> Bool {
+            guard lstat(path, &st) == 0 else { return false }
+            let kind = st.st_mode & S_IFMT
+            if kind == S_IFDIR { out.folders += 1; return true }
+            out.files += 1
+            if kind == S_IFREG { out.bytes += Int64(st.st_size) }
+            return false
+        }
+        for path in paths where add(path) {
+            guard let e = FileManager.default.enumerator(atPath: path) else { continue }
+            while let rel = e.nextObject() as? String {
+                if Task.isCancelled { return out }
+                _ = add(path + "/" + rel)
+            }
+        }
+        return out
+    }
+
     static func treeSize(_ path: String) -> Int64 {
         var st = stat()
         guard lstat(path, &st) == 0 else { return 0 }
@@ -93,5 +116,22 @@ enum LocalCopier {
         }
         try copy(src, to: dst, progress: progress)
         try FileManager.default.removeItem(atPath: src)
+    }
+}
+
+/// What a recursive operation over some paths covers.
+struct TreeSummary: Equatable, Sendable {
+    var files = 0
+    var folders = 0
+    var bytes: Int64 = 0
+
+    /// "1,234 files in 56 folders, 5.6 MB" or "1 file, 3 bytes".
+    var text: String {
+        func count(_ n: Int, _ word: String) -> String {
+            "\(NumberFormatter.localizedString(from: NSNumber(value: n), number: .decimal)) \(word)\(n == 1 ? "" : "s")"
+        }
+        let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        return folders == 0 ? "\(count(files, "file")), \(size)"
+                            : "\(count(files, "file")) in \(count(folders, "folder")), \(size)"
     }
 }

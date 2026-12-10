@@ -54,6 +54,13 @@ enum Transfer {
         return await Task.detached { LocalCopier.treeSize(path) }.value
     }
 
+    /// Recursive files, folders and bytes covered by `items`.
+    static func summary(of items: [FileItem], in provider: any FileSystemProvider) async throws -> TreeSummary {
+        let paths = items.map(\.path)
+        if let ssh = provider as? SSHProvider { return try await ssh.treeSummary(paths) }
+        return await Task.detached { LocalCopier.treeSummary(paths) }.value
+    }
+
     /// Sizes of several items, in order. Remote directory trees are sized in one round trip.
     static func sizes(of items: [FileItem], in provider: any FileSystemProvider) async throws -> [Int64] {
         guard let ssh = provider as? SSHProvider else {

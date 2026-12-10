@@ -69,7 +69,7 @@ struct ContentView: View {
                 Button("Move to Trash", role: .destructive) { model.confirmDelete(toTrash: true) }
                 Button("Delete Permanently", role: .destructive) { model.confirmDelete(toTrash: false) }
             }
-            Button("Cancel", role: .cancel) {}
+            Button("Cancel", role: .cancel) { model.cancelDelete() }
         } message: {
             Text(model.deleteMessage)
         }

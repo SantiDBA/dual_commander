@@ -29,7 +29,7 @@ Requires macOS 14+ and the Xcode command-line tools. No third-party dependencies
 | F5 | Copy selection to the other pane |
 | F6 | Move selection to the other pane |
 | F7 | New folder |
-| F8 / ⌘⌫ | Delete (local: Trash or permanent; remote: permanent) |
+| F8 / ⌘⌫ | Delete (local: Trash or permanent; remote: permanent); the confirmation counts the files, folders and bytes it removes |
 | ⌘R | Refresh |
 | ⌘⇧. | Toggle hidden files |
 | ⌘K | Connect active pane via SFTP |

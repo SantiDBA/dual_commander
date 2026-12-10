@@ -605,6 +605,37 @@ actor SSHProvider: FileSystemProvider {
     }
 
     /// `treeSize` of every path, in order, with one remote command per batch.
+    /// Files, folders and bytes under `paths` in one round trip per batch; see
+    /// `LocalCopier.treeSummary` for what counts. Unreadable subtrees are skipped.
+    func treeSummary(_ paths: [String]) async throws -> TreeSummary {
+        if gnuFind == nil {
+            let probe = try await runRemote("find / -maxdepth 0 -printf x")
+            gnuFind = probe.status == 0 && probe.stdoutString == "x"
+        }
+        var out = TreeSummary()
+        for start in stride(from: 0, to: paths.count, by: Self.batchSize) {
+            let chunk = paths[start..<min(start + Self.batchSize, paths.count)]
+            let args = chunk.map(sq).joined(separator: " ")
+            let command: String
+            if gnuFind == true {
+                let pipe = "for p in \(args); do [ -e \"$p\" ] || [ -L \"$p\" ] && find \"$p\" -printf '%y %s\\n' 2>/dev/null; done"
+                    + " | awk '{ if ($1 == \"d\") d++; else { f++; if ($1 == \"f\") s += $2 } } END { printf \"%d %d %.0f\\n\", f, d, s }'"
+                command = "sh -c \(sq(pipe))"
+            } else {
+                command = "perl -MFile::Find -e 'my ($f, $d, $s) = (0, 0, 0); my $w = sub { lstat($_) or return; if (-d _) { $d++ } else { $f++; $s += -s _ if -f _ } };"
+                    + " for my $p (@ARGV) { next unless lstat($p); if (-d _ && !-l $p) { find({wanted => $w, no_chdir => 1}, $p) } else { local $_ = $p; $w->() } }"
+                    + " print \"$f $d $s\\n\"' \(args)"
+            }
+            let r = try await runRemote(command)
+            let fields = r.stdoutString.split(whereSeparator: { $0 == " " || $0 == "\n" }).compactMap { Int64($0) }
+            guard r.status == 0, fields.count == 3 else {
+                throw AppError(r.stderr.isEmpty ? "Cannot count \(chunk.first ?? "")" : r.stderrTrimmed)
+            }
+            out.files += Int(fields[0]); out.folders += Int(fields[1]); out.bytes += fields[2]
+        }
+        return out
+    }
+
     func treeSizes(_ paths: [String]) async throws -> [Int64] {
         // `find -printf` failing on BSD prints nothing to awk, which prints 0 — probe first.
         if gnuFind == nil {

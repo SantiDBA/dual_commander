@@ -26,6 +26,10 @@ final class AppModel {
     private var renameTarget: FileItem?
     var showDeleteConfirm = false
     private(set) var deleteCandidates: [FileItem] = []
+    enum DeleteSummary: Equatable { case counting, done(TreeSummary), failed(String) }
+    /// Filled in the background while the delete confirmation is open.
+    private(set) var deleteSummary: DeleteSummary = .counting
+    @ObservationIgnored private var deleteSummaryTask: Task<Void, Never>?
 
     var activePane: PaneModel { pane(active) }
     var otherPane: PaneModel { pane(active.other) }
@@ -800,7 +804,31 @@ final class AppModel {
         let items = activePane.selectedItems
         guard !items.isEmpty else { return }
         deleteCandidates = items
+        startDeleteSummary(items, on: activePane.provider)
         showDeleteConfirm = true
+    }
+
+    private func startDeleteSummary(_ items: [FileItem], on prov: any FileSystemProvider) {
+        deleteSummaryTask?.cancel()
+        deleteSummary = .counting
+        deleteSummaryTask = Task { [weak self] in
+            let result: DeleteSummary
+            do { result = .done(try await Transfer.summary(of: items, in: prov)) }
+            catch { result = .failed(error.localizedDescription) }
+            guard !Task.isCancelled, let self else { return }
+            self.deleteSummary = result
+        }
+    }
+
+    private func clearDeleteSummary() {
+        deleteSummaryTask?.cancel()
+        deleteSummaryTask = nil
+        deleteSummary = .counting
+    }
+
+    func cancelDelete() {
+        deleteCandidates = []
+        clearDeleteSummary()
     }
 
     var deleteTitle: String {
@@ -813,13 +841,20 @@ final class AppModel {
             : "Move to Trash can be undone from the Trash; Delete Permanently cannot."
         let names = deleteCandidates.prefix(8).map(\.name).joined(separator: "\n")
         let more = deleteCandidates.count > 8 ? "\n…and \(deleteCandidates.count - 8) more" : ""
-        return "\(names)\(more)\n\n\(where_)"
+        let total: String
+        switch deleteSummary {
+        case .counting: total = "Counting…"
+        case .done(let t): total = "In total: \(t.text)."
+        case .failed(let e): total = "Size unknown: \(e)"
+        }
+        return "\(names)\(more)\n\n\(total)\n\n\(where_)"
     }
 
     func confirmDelete(toTrash: Bool) {
         let items = deleteCandidates
         let prov = activePane.provider
         deleteCandidates = []
+        clearDeleteSummary()
         run("Deleting \(items.count) item(s)…") { [self] in
             try await performDelete(items, on: prov, toTrash: toTrash && !prov.isRemote)
         }

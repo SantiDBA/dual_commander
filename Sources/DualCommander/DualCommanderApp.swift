@@ -105,6 +105,8 @@ struct CommanderCommands: Commands {
                 .disabled(!model.activePane.canGoForward)
             Button("Toggle Hidden Files") { model.activePane.showHidden.toggle() }
                 .keyboardShortcut(".", modifiers: [.command, .shift])
+            Button("Go to Path…") { model.focusPath = model.active }
+                .keyboardShortcut("l", modifiers: .command)
             Button("Filter…") { model.focusFilter = model.active }
                 .keyboardShortcut("f", modifiers: .command)
             Button("Switch Pane") { model.switchPane() }

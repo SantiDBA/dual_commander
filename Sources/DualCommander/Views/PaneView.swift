@@ -5,6 +5,9 @@ struct PaneView: View {
     @Bindable var pane: PaneModel
     var focus: FocusState<Side?>.Binding
     @FocusState private var filterFocused: Bool
+    @FocusState private var pathFocused: Bool
+    @State private var editingPath = false
+    @State private var pathBarWidth: CGFloat = 0
 
     private var isActive: Bool { model.active == pane.side }
 
@@ -26,6 +29,11 @@ struct PaneView: View {
             filterFocused = true
             model.focusFilter = nil
         }
+        .onChange(of: model.focusPath) { _, side in
+            guard side == pane.side else { return }
+            startEditingPath()
+            model.focusPath = nil
+        }
     }
 
     // MARK: Header
@@ -39,10 +47,7 @@ struct PaneView: View {
             Button { Task { await pane.goForward() } } label: { Image(systemName: "chevron.right") }
                 .disabled(!pane.canGoForward)
                 .help("Forward (⌘])")
-            TextField("Path", text: $pane.pathField)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(.body, design: .monospaced))
-                .onSubmit { Task { await pane.goToTypedPath() } }
+            if editingPath { pathEditor } else { pathBar }
             Button { Task { await pane.goUp() } } label: { Image(systemName: "arrow.up") }
                 .help("Parent folder (Backspace)")
             Button { Task { await pane.reload() } } label: { Image(systemName: "arrow.clockwise") }
@@ -55,6 +60,84 @@ struct PaneView: View {
         .buttonStyle(.borderless)
         .padding(6)
         .background(isActive ? Color.accentColor.opacity(0.08) : Color.clear)
+    }
+
+    // MARK: Path bar (USE-7)
+
+    /// One button per folder; clicking the empty space after them (or ⌘L) edits the path.
+    private var pathBar: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    let crumbs = PathUtil.breadcrumbs(pane.path, home: pane.home)
+                    ForEach(Array(crumbs.enumerated()), id: \.element.id) { index, crumb in
+                        if index > 0 && crumbs[index - 1].name != "/" {
+                            Image(systemName: "chevron.compact.right").foregroundStyle(.tertiary)
+                        }
+                        Button(crumb.name) {
+                            model.active = pane.side
+                            let child = index + 1 < crumbs.count ? crumbs[index + 1].path : nil
+                            Task { await pane.navigate(to: crumb.path, select: child) }
+                        }
+                        .buttonStyle(.borderless)
+                        .fontWeight(index == crumbs.count - 1 ? .semibold : .regular)
+                        .foregroundStyle(index == crumbs.count - 1 ? .primary : .secondary)
+                        .padding(.horizontal, 3)
+                        .help(crumb.path)
+                        .id(crumb.id)
+                    }
+                    // The empty space after the last folder edits the path.
+                    Color.clear
+                        .frame(minWidth: 30, maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .onTapGesture { startEditingPath() }
+                }
+                .padding(.horizontal, 4)
+                .frame(minWidth: pathBarWidth, maxHeight: .infinity, alignment: .leading)
+            }
+            .onAppear { proxy.scrollTo(PathUtil.normalize(pane.path), anchor: .trailing) }
+            .onChange(of: pane.path) { _, p in proxy.scrollTo(PathUtil.normalize(p), anchor: .trailing) }
+        }
+        .font(.system(.body, design: .monospaced))
+        .frame(height: 22)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(GeometryReader { g in
+            Color.clear
+                .onAppear { pathBarWidth = g.size.width }
+                .onChange(of: g.size.width) { _, w in pathBarWidth = w }
+        })
+        .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .textBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color(nsColor: .separatorColor)))
+        .help("Click a folder to open it; click the empty space or press ⌘L to type a path")
+    }
+
+    private var pathEditor: some View {
+        TextField("Path", text: $pane.pathField)
+            .textFieldStyle(.roundedBorder)
+            .font(.system(.body, design: .monospaced))
+            .focused($pathFocused)
+            .onSubmit {
+                editingPath = false
+                focus.wrappedValue = pane.side
+                Task { await pane.goToTypedPath() }
+            }
+            .onKeyPress(.escape) {
+                stopEditingPath()
+                return .handled
+            }
+            .onChange(of: pathFocused) { _, focused in if !focused { editingPath = false } }
+    }
+
+    private func startEditingPath() {
+        pane.pathField = pane.path
+        editingPath = true
+        DispatchQueue.main.async { pathFocused = true }
+    }
+
+    private func stopEditingPath() {
+        editingPath = false
+        pane.pathField = pane.path
+        focus.wrappedValue = pane.side
     }
 
     private var filterField: some View {

@@ -78,6 +78,32 @@ enum PathUtil {
         return normalize(join(base, s))
     }
 
+    struct Crumb: Equatable, Identifiable {
+        let name: String
+        let path: String
+        var id: String { path }
+    }
+
+    /// One component per folder, from `/` (or `~` when inside a non-root home) down to `path`.
+    static func breadcrumbs(_ path: String, home: String) -> [Crumb] {
+        let n = normalize(path), h = normalize(home)
+        var crumbs: [Crumb]
+        var rest: Substring
+        if h != "/", n == h || n.hasPrefix(h + "/") {
+            crumbs = [Crumb(name: "~", path: h)]
+            rest = n.dropFirst(h.count)
+        } else {
+            crumbs = [Crumb(name: "/", path: "/")]
+            rest = Substring(n)
+        }
+        var current = crumbs[0].path
+        for comp in rest.split(separator: "/") {
+            current = join(current, String(comp))
+            crumbs.append(Crumb(name: String(comp), path: current))
+        }
+        return crumbs
+    }
+
     /// True for C0 controls (newline, tab, NUL, ESC…), DEL and C1 controls. Such names can
     /// break line-based protocols (sftp batches) or spoof what the user sees.
     static func hasControlCharacters(_ s: String) -> Bool {

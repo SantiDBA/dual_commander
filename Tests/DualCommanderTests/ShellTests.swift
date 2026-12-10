@@ -43,4 +43,19 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(r.status, 0)
         XCTAssertEqual(r.stdout, input)
     }
+
+    func testPipeFeedsOneProcessIntoTheNext() async throws {
+        let (a, b) = try await Shell.pipe(("/bin/sh", ["-c", "head -c 3000000 /dev/zero"]), ("/usr/bin/wc", ["-c"]))
+        XCTAssertEqual(a.status, 0)
+        XCTAssertEqual(b.stdoutString.trimmingCharacters(in: .whitespaces.union(.newlines)), "3000000")
+    }
+
+    func testPipeCancellationTerminatesBothProcesses() async throws {
+        let start = Date()
+        let task = Task { try await Shell.pipe(("/bin/sleep", ["30"]), ("/bin/cat", [])) }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        task.cancel()
+        do { _ = try await task.value; XCTFail("expected cancellation") } catch is CancellationError {}
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+    }
 }

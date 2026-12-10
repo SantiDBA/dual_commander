@@ -81,7 +81,14 @@ final class TempFiles: @unchecked Sendable {
     func makeOpenDirectory() throws -> URL { try makeDirectory(prefix: "DualCommander-open-") }
 
     /// A new owner-only staging directory; the caller removes it when done.
-    func makeStageDirectory() throws -> URL { try makeDirectory(prefix: "DualCommander-stage-") }
+    func makeStageDirectory() throws -> URL {
+        lock.lock(); _stagesMade += 1; lock.unlock()
+        return try makeDirectory(prefix: "DualCommander-stage-")
+    }
+
+    private var _stagesMade = 0
+    /// Staging directories made so far (tests check that streaming avoids them).
+    var stagesMade: Int { lock.lock(); defer { lock.unlock() }; return _stagesMade }
 
     private func makeDirectory(prefix: String) throws -> URL {
         let d = root.appendingPathComponent(prefix + UUID().uuidString)

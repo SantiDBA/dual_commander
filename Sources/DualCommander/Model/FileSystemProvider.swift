@@ -130,8 +130,18 @@ enum Transfer {
                               sample: remoteSampler(d, destination, directory: dir)) {
                 try await d.upload(item.path, to: destination)
             }
+        case (let s as SSHProvider, let d as SSHProvider)
+            where try await canStream(item, from: s, to: d, destination: destination):
+            // Different hosts: stream tar to tar, nothing staged locally.
+            let dir = item.isDirectory && !item.isSymlink
+            try await polling(progress, schedule: sampleSchedule(remote: true, directory: dir),
+                              sample: remoteSampler(d, destination, directory: dir)) {
+                try await d.receiveStream(of: item.name, in: PathUtil.parent(item.path), from: s,
+                                          into: PathUtil.parent(destination))
+            }
         case (let s as SSHProvider, let d as SSHProvider):
-            // Different hosts: stage through a local temp directory. Each leg is half the bar.
+            // No tar on one side (or a renamed target): stage through a local temp directory.
+            // Each leg is half the bar.
             let stage = try TempFiles.shared.makeStageDirectory()
             defer { try? FileManager.default.removeItem(at: stage) }
             let local = stage.appendingPathComponent(item.name).path
@@ -155,6 +165,14 @@ enum Transfer {
     }
 
     private static func localSize(_ path: String) -> Int64? { LocalCopier.treeSize(path) }
+
+    /// tar extracts under the source name, so a renamed target, or a host without tar, stages.
+    private static func canStream(_ item: FileItem, from s: SSHProvider, to d: SSHProvider,
+                                  destination: String) async throws -> Bool {
+        guard (destination as NSString).lastPathComponent == item.name else { return false }
+        let ok = await s.hasTar()
+        return ok ? await d.hasTar() : false
+    }
 
     /// Seconds between progress samples. Remote trees are walked with `find`, which gets
     /// costly on big copies, so their interval grows ×1.5 up to 5 s.

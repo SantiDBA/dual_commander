@@ -544,6 +544,38 @@ actor SSHProvider: FileSystemProvider {
         try await checked("sh -c \(sq(script))", input: data)
     }
 
+    private var tarAvailable: Bool?
+
+    /// Whether the remote host has `tar` (needed to stream to another host).
+    func hasTar() async -> Bool {
+        if let tarAvailable { return tarAvailable }
+        let ok = (try? await runRemote("sh -c 'command -v tar'"))?.status == 0
+        tarAvailable = ok
+        return ok
+    }
+
+    /// The `ssh` invocation that runs `command` over this provider's master, for piping
+    /// one host into another.
+    func streamCommand(_ command: String) async throws -> (String, [String]) {
+        try await ensureMaster()
+        remoteCommandCount += 1
+        return (Self.ssh, muxOptions + ["--", info.host, "sh -c \(sq(command))"])
+    }
+
+    /// Streams `name` from `sourceDir` on `src` into `destDir` here, tar to tar, without a
+    /// local copy. Permissions, times and symlinks are kept.
+    func receiveStream(of name: String, in sourceDir: String, from src: SSHProvider, into destDir: String) async throws {
+        let pack = try await src.streamCommand("cd \(sq(sourceDir)) && exec tar cf - \(sq("./" + name))")
+        let unpack = try await streamCommand("cd \(sq(destDir)) && exec tar xpf -")
+        let (rs, rd) = try await Shell.pipe(pack, unpack)
+        if rs.status != 0 {
+            throw AppError(rs.stderr.isEmpty ? "Reading \(name) on \(src.title) failed (status \(rs.status))" : rs.stderrTrimmed)
+        }
+        if rd.status != 0 {
+            throw AppError(rd.stderr.isEmpty ? "Writing \(name) on \(title) failed (status \(rd.status))" : rd.stderrTrimmed)
+        }
+    }
+
     func upload(_ localPath: String, to remotePath: String) async throws {
         try await sftpBatch(["put -r -p \(try Self.sftpQuote(localPath)) \(try Self.sftpQuote(remotePath))"])
     }
@@ -603,30 +635,56 @@ enum Shell {
     /// handlers, input is written as the pipe accepts it, and exit through the termination
     /// handler. Many concurrent commands therefore never exhaust the GCD thread pool.
     static func run(_ executable: String, _ args: [String], input: Data? = nil) async throws -> ProcessResult {
+        try await run(executable, args, stdin: input.map(Input.data) ?? .none, stdout: nil)
+    }
+
+    /// Runs `a | b` (`a`'s stdout feeds `b`'s stdin). Cancelling the calling task terminates
+    /// both. The pipe's stdout is not captured, so `a`'s result has empty stdout.
+    static func pipe(_ a: (String, [String]), _ b: (String, [String])) async throws -> (ProcessResult, ProcessResult) {
+        let link = Pipe()
+        async let ra = run(a.0, a.1, stdin: .none, stdout: link)
+        async let rb = run(b.0, b.1, stdin: .pipe(link), stdout: nil)
+        return try await (ra, rb)
+    }
+
+    enum Input { case none, data(Data), pipe(Pipe) }
+
+    private static func run(_ executable: String, _ args: [String], stdin: Input,
+                            stdout redirect: Pipe?) async throws -> ProcessResult {
         try Task.checkCancellation()
         let p = Process()
         p.executableURL = URL(fileURLWithPath: executable)
         p.arguments = args
         let result: ProcessResult = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { cont in
-                let run = Collector(cont)
-                let out = Pipe(), err = Pipe()
+                let run = Collector(cont, streams: redirect == nil ? 2 : 1)
+                let out = redirect ?? Pipe(), err = Pipe()
                 p.standardOutput = out
                 p.standardError = err
-                run.read(out.fileHandleForReading, into: \.out)
+                if redirect == nil { run.read(out.fileHandleForReading, into: \.out) }
                 run.read(err.fileHandleForReading, into: \.err)
                 var inp: Pipe?
-                if input != nil { inp = Pipe(); p.standardInput = inp } else { p.standardInput = FileHandle.nullDevice }
+                switch stdin {
+                case .none: p.standardInput = FileHandle.nullDevice
+                case .data: inp = Pipe(); p.standardInput = inp
+                case .pipe(let link): p.standardInput = link
+                }
                 p.terminationHandler = { run.exited($0.terminationStatus) }
                 do {
                     try p.run()
                 } catch {
                     out.fileHandleForReading.readabilityHandler = nil
                     err.fileHandleForReading.readabilityHandler = nil
+                    // The other end of a pipe would otherwise wait forever for EOF.
+                    if let redirect { try? redirect.fileHandleForWriting.close() }
+                    if case .pipe(let link) = stdin { try? link.fileHandleForReading.close() }
                     run.fail(error)
                     return
                 }
-                if let inp, let input { Writer.start(inp.fileHandleForWriting, input) }
+                // Drop the parent's copy of the child's pipe end so the peer sees EOF / EPIPE.
+                if let redirect { try? redirect.fileHandleForWriting.close() }
+                if case .pipe(let link) = stdin { try? link.fileHandleForReading.close() }
+                if let inp, case .data(let input) = stdin { Writer.start(inp.fileHandleForWriting, input) }
             }
         } onCancel: {
             Self.terminate(p)
@@ -641,10 +699,10 @@ enum Shell {
         private let lock = NSLock()
         private var cont: CheckedContinuation<ProcessResult, Error>?
         var out = Data(), err = Data()
-        private var open = 2
+        private var open: Int
         private var status: Int32?
 
-        init(_ c: CheckedContinuation<ProcessResult, Error>) { cont = c }
+        init(_ c: CheckedContinuation<ProcessResult, Error>, streams: Int) { cont = c; open = streams }
 
         func read(_ h: FileHandle, into field: ReferenceWritableKeyPath<Collector, Data>) {
             h.readabilityHandler = { [self] h in

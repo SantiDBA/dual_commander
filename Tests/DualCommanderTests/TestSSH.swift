@@ -6,8 +6,9 @@ import Foundation
 enum TestSSH {
     static let knownHosts = "/tmp/dcmd-test-sshd/known_hosts"
 
-    static func provider(port: Int) -> SSHProvider {
-        SSHProvider(SSHConnectionInfo(host: "127.0.0.1", user: NSUserName(), port: port),
+    /// `host: "localhost"` gives a second endpoint on the same test sshd.
+    static func provider(port: Int, host: String = "127.0.0.1") -> SSHProvider {
+        SSHProvider(SSHConnectionInfo(host: host, user: NSUserName(), port: port),
                     knownHostsFile: knownHosts, trustHostKey: { _ in true })
     }
 }

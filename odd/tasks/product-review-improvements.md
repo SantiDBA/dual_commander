@@ -52,6 +52,10 @@ The review found:
 - **USE-6 history:** each pane keeps a back stack (max 100) and a forward stack. Only real path changes are recorded (reload and failed navigations are not); a new navigation clears forward; switching provider clears both. Going back to the parent re-selects the folder you came from.
 - **USE-7 path bar:** `PathUtil.breadcrumbs` gives one crumb per folder, starting at `~` inside a non-root home. A crumb click selects the child you came from. The empty space after the crumbs (a real click) or ⌘L swaps in the text field; Enter navigates, Esc or losing focus goes back.
 - **Launch arguments (5d01676):** `--left`/`--right <absolute path>` open the panes on given folders, so app checks run on throwaway folders, never the home folder.
+- **USE-8 session (4397287):** `session.json` (0600, next to `connections.json`) keeps each pane's path, endpoint, sort column and direction, hidden toggle, plus the active side.
+  - It is saved on every change once `start()` has restored, and again on quit.
+  - Only endpoints that reconnect without typing are reopened (`RestorePlan`): saved connections and `~/.ssh/config` hosts, in the background and without stealing focus. Ad-hoc connections and missing folders fall back to the local home.
+  - Any launch argument turns the session off (no load, no save).
 - **SEC-10 signing:** `build_app.sh` signs with the hardened runtime (`--options runtime`). It uses ad-hoc signing by default, or `SIGN_IDENTITY` when set, so a stable identity keeps Keychain ACLs across rebuilds.
 
 ## Tasks
@@ -81,7 +85,7 @@ The review found:
 | USE-5 | Type-ahead + quick filter | typing jumps; filter field narrows the list | done (e50fc5c) |
 | USE-6 | Back/forward history | ⌘[ / ⌘] per pane | done (45290b5) |
 | USE-7 | Breadcrumb path bar | clickable components | done (d095b86) |
-| USE-8 | Restore session | panes reopen at last path/connection, sort kept | todo |
+| USE-8 | Restore session | panes reopen at last path/connection, sort kept | done (4397287); remote reconnect not run in the app (would write the real known_hosts) |
 | USE-9 | Auto-refresh | FSEvents for local; refresh remote on app activation | todo |
 | USE-10 | Drag & drop | between panes and with Finder | todo |
 | USE-11 | Quick Look + Copy Path | Space previews; context menu copies path | todo |
@@ -152,7 +156,8 @@ The review found:
   - USE-7 (d095b86): RED = build failed on missing `PathUtil.breadcrumbs`. GREEN: 3 BreadcrumbTests (root and absolute, `~` for home but not a `/Users/meow` sibling or home's parent, root home, messy paths). App check on `/tmp/dcmd-ui/deep/nested/folder` and `/usr/local/bin`: crumbs render, clicking `deep` opens it with `nested` selected and Back enabled; ⌘L shows the field with the path selected; typing `/tmp/dcmd-ui` + Enter navigates; Esc returns to the crumbs.
   - Found while checking: the tap on the empty space was swallowed by the scroll view, fixed with a full-width filler inside the scroll content. System Events `click at` sends an accessibility press, which never reaches a tap gesture; a real `CGEvent` click is needed for such checks.
   - Suite: 144 tests, 0 failures, about 14.9 s.
-- Next step: USE-8 (restore session).
+  - USE-8 (4397287): RED = build failed on missing `AppSession`/`PaneSession`/`RestorePlan` and the `launch:` init. GREEN: 8 SessionRestoreTests (round trip and 0600/0700, corrupt file loads nil, pane state captures sort and hidden, start restores paths/sort/hidden/active, save writes current state, launch arguments win and do not save, missing folder falls back to home, restore plan for local/saved/ssh-config/unknown). App check: a seeded `session.json` reopened both `/tmp/dcmd-ui` panes with Size descending, hidden shown and the right pane active; navigating via ⌘L updated the file at once and again on quit, mode 0600. The seeded file was removed afterwards (the folder did not exist before). Suite: 152 tests, 0 failures, about 15.1 s.
+- Next step: USE-9 (auto-refresh).
 
 ## Log
 - 2026-12-10: doc created from the product review.

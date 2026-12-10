@@ -45,6 +45,7 @@ The review found:
   - This instance's open dirs are removed on quit.
   - Leftovers older than 24 h are removed at launch.
 - **SEC-9 store permissions:** `connections.json` is 0600 and its directory 0700.
+- **USE-4 marks:** Space/Insert mark (Commander convention), so Quick Look (USE-11) moves to ⌘Y. ⌘A stays the table's native select-all; operations use the marks when any are shown, otherwise the selection.
 - **SEC-10 signing:** `build_app.sh` signs with the hardened runtime (`--options runtime`). It uses ad-hoc signing by default, or `SIGN_IDENTITY` when set, so a stable identity keeps Keychain ACLs across rebuilds.
 
 ## Tasks
@@ -70,7 +71,7 @@ The review found:
 | USE-1 | Operation queue | a copy started during another is queued and shown; connect/navigate not blocked | todo |
 | USE-2 | Per-item conflicts | Replace / Skip / Keep both / Replace if newer, apply to all | todo |
 | USE-3 | Continue on error + summary | failed items listed at the end with Retry | todo |
-| USE-4 | Commander-style marking | Insert/Space mark, +/- by pattern, ⌘A, * invert | todo |
+| USE-4 | Commander-style marking | Insert/Space mark, +/- by pattern, ⌘A, * invert | done (fdb24e5) |
 | USE-5 | Type-ahead + quick filter | typing jumps; filter field narrows the list | todo |
 | USE-6 | Back/forward history | ⌘[ / ⌘] per pane | todo |
 | USE-7 | Breadcrumb path bar | clickable components | todo |
@@ -129,7 +130,9 @@ The review found:
   - PERF-6: `PaneTouch` records the listings and trees an op changes; only panes on that endpoint showing them reload, including after a failed or cancelled op.
   - PERF-7: `Shell.run` uses termination and readability handlers instead of blocking GCD threads.
   - Suite: 107 tests, 0 failures, about 14.5 s.
-- Next step: slice 4 (USE-1 to USE-5).
+- Slice 4 (USE-1 to USE-5), 2026-12-10:
+  - USE-4 (fdb24e5): RED = build failed on missing `toggleMark`/`mark(matching:)`/`invertMarks`. GREEN: 6 MarkingTests (toggle + cursor, parent never marked, patterns, invert/markAll, survives reload not navigation, hidden items not counted). App check: Space on 4 rows shows orange check rows and "4 of 42 marked". Suite: 113 tests, 0 failures, about 15.2 s.
+- Next step: USE-5 (type-ahead + quick filter).
 
 ## Log
 - 2026-12-10: doc created from the product review.

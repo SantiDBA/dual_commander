@@ -48,6 +48,7 @@ The review found:
 - **USE-4 marks:** Space/Insert mark (Commander convention), so Quick Look (USE-11) moves to ⌘Y. ⌘A stays the table's native select-all; operations use the marks when any are shown, otherwise the selection.
 - **USE-1 queue:** two job lanes. `files` (copy, move, delete, mkdir, rename, download) is serial; `connect` runs beside it. Queued jobs can be cancelled from the function bar menu; F-keys are never disabled while busy.
 - **USE-2 conflicts:** the transfer job first plans every item (`ConflictPlan`): each existing name is asked about in a sheet (Replace, Skip, Keep Both = "name N.ext", Replace if Newer = strictly newer mtime), with "apply to all remaining". Nothing is written until all answers are in; cancelling a question cancels the job (no error). Replace still deletes first (Trash locally).
+- **USE-3 report:** copy/move/delete record per-item failures and keep going (cancellation still stops the job). A summary sheet lists them with Retry Failed, which queues only those items (a replace whose old item is already gone just writes). Local deletes go path by path; remote deletes try one `rm -rf` batch and fall back to path by path only on error.
 - **SEC-10 signing:** `build_app.sh` signs with the hardened runtime (`--options runtime`). It uses ad-hoc signing by default, or `SIGN_IDENTITY` when set, so a stable identity keeps Keychain ACLs across rebuilds.
 
 ## Tasks
@@ -72,7 +73,7 @@ The review found:
 | PERF-7 | Non-blocking Shell.run | handlers instead of blocked GCD threads; suite green | done (a6f9ab0) |
 | USE-1 | Operation queue | a copy started during another is queued and shown; connect/navigate not blocked | done (994d7c2); manual queue check in the app pending |
 | USE-2 | Per-item conflicts | Replace / Skip / Keep both / Replace if newer, apply to all | done (17c37cc); manual sheet check in the app pending |
-| USE-3 | Continue on error + summary | failed items listed at the end with Retry | todo |
+| USE-3 | Continue on error + summary | failed items listed at the end with Retry | done (921f4b5, fix 9bd45d2); manual sheet check in the app pending |
 | USE-4 | Commander-style marking | Insert/Space mark, +/- by pattern, ⌘A, * invert | done (fdb24e5) |
 | USE-5 | Type-ahead + quick filter | typing jumps; filter field narrows the list | done (e50fc5c) |
 | USE-6 | Back/forward history | ⌘[ / ⌘] per pane | todo |
@@ -137,10 +138,16 @@ The review found:
   - USE-5 (e50fc5c): RED = build failed on missing `typeAhead`/`filterText`/`isTypeAheadKey`. GREEN: 8 TypeAheadFilterTests (prefix jump, case-insensitive growing buffer, reset after a pause, no-match fallback, parent never picked, filter keeps the parent and reads "(filtered)", filter drops hidden selection, survives reload but clears on navigate, key classifier). App check: "do" jumped to the first `do…` folder, "mo" to Models; ⌘F + "log" showed "5 items (filtered)"; Esc clears the filter and keeps the pane active. Fix found in the app: `.onExitCommand` on the field neither cleared it nor kept focus, replaced by `.onKeyPress(.escape)`. Suite: 121 tests, 0 failures, about 14.9 s.
   - USE-1 (994d7c2): RED = build failed on missing `enqueue`/`queuedJobs`/`cancelJob`. GREEN: 6 JobQueueTests (serial order, cancel queued drops it unrun, cancel running starts next with no error, connect lane not blocked, failure reported and queue continues, F7 available while busy). Manual queue check not run: local APFS copies finish instantly, and a remote one needs an in-app connect that would write the real known_hosts. Suite: 127 tests, 0 failures, about 15.4 s.
   - USE-2 (17c37cc): RED = build failed on missing `ConflictAnswer`/`ConflictPlan`/`conflictResolver`. GREEN: 5 ConflictTests (keep-both names incl. folders, dot-files and `a.tar.gz`; action table; each conflict asked separately with c.txt copied; apply-to-all asks once; cancelling the question copies nothing). Suite: 132 tests, 0 failures, about 14.9 s.
-- Next step: USE-3 (continue on error, summary, retry failed), then close slice 4.
+  - USE-3 (921f4b5): RED = build failed on missing `report`/`retryFailed`/`dismissReport`. GREEN: 3 OperationReportTests (copy past an unreadable folder, then Retry copies only it; delete past a folder whose child cannot be removed; a clean run has no report). Deletes in the tests are permanent, so the real Trash is never used.
+  - Bug found while testing (9bd45d2): the copyfile status callback returned `COPYFILE_CONTINUE` on `COPYFILE_ERR`, so a local copy skipped unreadable entries inside a tree and reported success. It now stops, names the entry, and removes the partial destination only when this copy created it. An unreadable *file* still copies through an APFS clone (metadata only), which is correct.
+  - Suite: 135 tests, 0 failures, about 14.5 s.
+  - Manual checks of the conflict and report sheets not done. Driving the panes by keyboard from the home folder landed in a real user folder, so the check was stopped before any F5/Enter (nothing was changed). A safe way needs a way to open the panes at given paths (e.g. a debug launch argument); proposed as a follow-up.
+- Slice 4 complete. Pending manual checks: SEC-2 alert, USE-1 queue, USE-2/USE-3 sheets.
+- Next step: slice 5 (USE-6 onwards).
 
 ## Log
 - 2026-12-10: doc created from the product review.
 - 2026-12-10: slice 1 done (SEC-1, 2, 3, 7, 8, 9) in 0bd89e2.
 - 2026-12-10: slice 2 done (SEC-4 b866e8a, SEC-6 e907ce3, SEC-5 13349f6, SEC-10 cd2c408).
 - 2026-12-10: slice 3 done (PERF-1 c6c02fb, PERF-2 8350eac, PERF-3 f8ed14b, PERF-4 4037cb7, PERF-5 d23c190, PERF-6 600b285, PERF-7 a6f9ab0).
+- 2026-12-10: slice 4 done (USE-4 fdb24e5, USE-5 e50fc5c, USE-1 994d7c2, USE-2 17c37cc, USE-3 921f4b5; copy fix 9bd45d2).

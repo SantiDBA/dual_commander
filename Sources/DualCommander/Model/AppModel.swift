@@ -420,6 +420,20 @@ final class AppModel {
         transfer = progress.snapshot()
     }
 
+    // MARK: Marks
+
+    /// `+` (true) or `-` (false) asks for a pattern to mark or unmark in the active pane.
+    var markPatternAdds: Bool?
+    var markPatternText = "*"
+
+    func requestMarkPattern(_ adds: Bool) { markPatternAdds = adds }
+
+    func confirmMarkPattern() {
+        guard let adds = markPatternAdds else { return }
+        markPatternAdds = nil
+        activePane.mark(matching: markPatternText, adds)
+    }
+
     // MARK: Delete
 
     func requestDelete() {

@@ -130,12 +130,14 @@ struct PaneView: View {
     private var table: some View {
         Table(pane.items, selection: $pane.selection, sortOrder: $pane.sortOrder) {
             TableColumn("Name", value: \.name, comparator: .localizedStandard) { item in
+                let isMarked = pane.marked.contains(item.id)
                 HStack(spacing: 6) {
-                    Image(systemName: item.iconName)
-                        .foregroundStyle(item.isDirectory ? Color.accentColor : .secondary)
+                    Image(systemName: isMarked ? "checkmark.circle.fill" : item.iconName)
+                        .foregroundStyle(isMarked ? Color.orange : item.isDirectory ? Color.accentColor : .secondary)
                         .frame(width: 16)
                     Text(item.name)
-                        .foregroundStyle(item.isHidden ? .secondary : .primary)
+                        .fontWeight(isMarked ? .semibold : .regular)
+                        .foregroundStyle(isMarked ? Color.orange : item.isHidden ? .secondary : .primary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -172,6 +174,20 @@ struct PaneView: View {
             model.open(in: pane, ids: ids)
         }
         .focused(focus, equals: pane.side)
+        // Commander marks: Space/Insert toggle, + and - by pattern, * inverts.
+        .onKeyPress(keys: [.space, KeyEquivalent("\u{F727}")]) { _ in
+            pane.toggleMark()
+            return .handled
+        }
+        .onKeyPress(characters: CharacterSet(charactersIn: "+-*")) { press in
+            model.active = pane.side
+            switch press.characters {
+            case "*": pane.invertMarks()
+            case "+": model.requestMarkPattern(true)
+            default: model.requestMarkPattern(false)
+            }
+            return .handled
+        }
         .onKeyPress(.tab) {
             model.switchPane()
             return .handled

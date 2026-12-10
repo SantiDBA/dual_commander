@@ -18,6 +18,9 @@ final class PaneModel {
     private var allItems: [FileItem] = []
     private(set) var items: [FileItem] = []
     var selection = Set<FileItem.ID>()
+    /// Commander-style marks (Space/Insert, +, -, *). When any shown item is marked,
+    /// operations act on the marks instead of the table selection.
+    private(set) var marked = Set<FileItem.ID>()
     var sortOrder: [KeyPathComparator<FileItem>] = [KeyPathComparator(\FileItem.name, comparator: .localizedStandard)] {
         didSet { applySort() }
     }
@@ -28,7 +31,9 @@ final class PaneModel {
     init(side: Side) { self.side = side }
 
     var selectedItems: [FileItem] {
-        items.filter { selection.contains($0.id) && !$0.isParent }
+        let shownMarks = items.filter { marked.contains($0.id) }
+        if !shownMarks.isEmpty { return shownMarks }
+        return items.filter { selection.contains($0.id) && !$0.isParent }
     }
 
     func item(withID id: FileItem.ID) -> FileItem? { items.first { $0.id == id } }
@@ -38,7 +43,8 @@ final class PaneModel {
         let sel = selectedItems
         if sel.isEmpty { return "\(entries.count) items" }
         let bytes = sel.filter { !$0.isDirectory }.reduce(Int64(0)) { $0 + $1.size }
-        return "\(sel.count) of \(entries.count) selected · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))"
+        let verb = items.contains { marked.contains($0.id) } ? "marked" : "selected"
+        return "\(sel.count) of \(entries.count) \(verb) · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))"
     }
 
     // MARK: Navigation
@@ -57,11 +63,13 @@ final class PaneModel {
             let list = try await provider.list(target)
             guard gen == generation else { return }
             let previous = selection
+            if target != path { marked = [] }
             path = target
             pathField = target
             allItems = list
             loadError = nil
             applySort()
+            marked.formIntersection(allItems.map(\.id))
             if let select {
                 selection = [select]
             } else if keepSelection {
@@ -96,11 +104,45 @@ final class PaneModel {
         allItems = []
         items = []
         selection = []
+        marked = []
         let start = initialPath.flatMap { $0.isEmpty ? nil : PathUtil.resolve($0, base: home, home: home) } ?? home
         await navigate(to: start)
         if loadError != nil && start != home { await navigate(to: home) }
         if old.endpointID != p.endpointID || old.isRemote { await old.close() }
     }
+
+    // MARK: Marks
+
+    /// Space/Insert: toggles the mark on the cursor row and moves the cursor down.
+    func toggleMark() {
+        guard let i = items.lastIndex(where: { selection.contains($0.id) }) else { return }
+        let id = items[i].id
+        if !items[i].isParent {
+            if marked.contains(id) { marked.remove(id) } else { marked.insert(id) }
+        }
+        if i + 1 < items.count { selection = [items[i + 1].id] }
+    }
+
+    /// `+` / `-`: marks or unmarks shown items whose name matches any of the
+    /// `;`-separated, case-insensitive glob patterns.
+    func mark(matching pattern: String, _ on: Bool) {
+        let globs = pattern.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let ids = items.filter { item in
+            !item.isParent && globs.contains { fnmatch($0, item.name, FNM_CASEFOLD) == 0 }
+        }.map(\.id)
+        if on { marked.formUnion(ids) } else { marked.subtract(ids) }
+    }
+
+    func markAll() { marked.formUnion(items.filter { !$0.isParent }.map(\.id)) }
+
+    /// `*`: inverts the marks of the shown items.
+    func invertMarks() {
+        for item in items where !item.isParent {
+            if marked.contains(item.id) { marked.remove(item.id) } else { marked.insert(item.id) }
+        }
+    }
+
+    func clearMarks() { marked = [] }
 
     // MARK: Sorting
 

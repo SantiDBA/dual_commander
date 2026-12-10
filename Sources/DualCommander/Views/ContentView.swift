@@ -39,6 +39,16 @@ struct ContentView: View {
             Button("Rename") { model.confirmRename() }.keyboardShortcut(.defaultAction)
             Button("Cancel", role: .cancel) {}
         }
+        .alert(model.markPatternAdds == false ? "Unmark Files" : "Mark Files", isPresented: Binding(
+            get: { model.markPatternAdds != nil },
+            set: { if !$0 { model.markPatternAdds = nil } })) {
+            TextField("Pattern, e.g. *.txt; *.log", text: $model.markPatternText)
+            Button(model.markPatternAdds == false ? "Unmark" : "Mark") { model.confirmMarkPattern() }
+                .keyboardShortcut(.defaultAction)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Case-insensitive; separate several patterns with ;")
+        }
         .alert(model.deleteTitle, isPresented: $model.showDeleteConfirm) {
             if model.activePane.provider.isRemote {
                 Button("Delete Permanently", role: .destructive) { model.confirmDelete(toTrash: false) }
@@ -108,7 +118,7 @@ struct FunctionBar: View {
                 Text(msg).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 cancelButton
             } else {
-                Text("Tab switch pane · ⏎ open · ⌫ up · ⌘⌫ delete")
+                Text("Tab switch pane · ⏎ open · ⌫ up · Space mark · + − * by pattern")
                     .font(.caption).foregroundStyle(.tertiary)
             }
         }

@@ -11,6 +11,8 @@ final class FakeProvider: FileSystemProvider, @unchecked Sendable {
     private var held: Set<String> = []
     private var waiting: [String: [CheckedContinuation<Void, Never>]] = [:]
     private var _listed: [String] = []
+    /// Fixed listings by path; other paths return one file named after the path.
+    var listings: [String: [FileItem]] = [:]
 
     init(endpointID: String = "fake") { self.endpointID = endpointID }
 
@@ -39,6 +41,7 @@ final class FakeProvider: FileSystemProvider, @unchecked Sendable {
             if held.contains(path) { waiting[path, default: []].append(c); lock.unlock() }
             else { lock.unlock(); c.resume() }
         }
+        if let fixed = lock.withLock({ listings[path] }) { return fixed }
         let name = "\(endpointID)" + path.replacingOccurrences(of: "/", with: "_")
         return [FileItem(name: name, path: PathUtil.join(path, name), isDirectory: false)]
     }

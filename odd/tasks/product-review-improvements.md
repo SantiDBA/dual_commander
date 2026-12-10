@@ -72,7 +72,7 @@ The review found:
 | USE-2 | Per-item conflicts | Replace / Skip / Keep both / Replace if newer, apply to all | todo |
 | USE-3 | Continue on error + summary | failed items listed at the end with Retry | todo |
 | USE-4 | Commander-style marking | Insert/Space mark, +/- by pattern, ⌘A, * invert | done (fdb24e5) |
-| USE-5 | Type-ahead + quick filter | typing jumps; filter field narrows the list | todo |
+| USE-5 | Type-ahead + quick filter | typing jumps; filter field narrows the list | done (e50fc5c) |
 | USE-6 | Back/forward history | ⌘[ / ⌘] per pane | todo |
 | USE-7 | Breadcrumb path bar | clickable components | todo |
 | USE-8 | Restore session | panes reopen at last path/connection, sort kept | todo |
@@ -132,7 +132,8 @@ The review found:
   - Suite: 107 tests, 0 failures, about 14.5 s.
 - Slice 4 (USE-1 to USE-5), 2026-12-10:
   - USE-4 (fdb24e5): RED = build failed on missing `toggleMark`/`mark(matching:)`/`invertMarks`. GREEN: 6 MarkingTests (toggle + cursor, parent never marked, patterns, invert/markAll, survives reload not navigation, hidden items not counted). App check: Space on 4 rows shows orange check rows and "4 of 42 marked". Suite: 113 tests, 0 failures, about 15.2 s.
-- Next step: USE-5 (type-ahead + quick filter).
+  - USE-5 (e50fc5c): RED = build failed on missing `typeAhead`/`filterText`/`isTypeAheadKey`. GREEN: 8 TypeAheadFilterTests (prefix jump, case-insensitive growing buffer, reset after a pause, no-match fallback, parent never picked, filter keeps the parent and reads "(filtered)", filter drops hidden selection, survives reload but clears on navigate, key classifier). App check: "do" jumped to the first `do…` folder, "mo" to Models; ⌘F + "log" showed "5 items (filtered)"; Esc clears the filter and keeps the pane active. Fix found in the app: `.onExitCommand` on the field neither cleared it nor kept focus, replaced by `.onKeyPress(.escape)`. Suite: 121 tests, 0 failures, about 14.9 s.
+- Next step: USE-1 (operation queue), then USE-2 and USE-3.
 
 ## Log
 - 2026-12-10: doc created from the product review.

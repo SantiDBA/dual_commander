@@ -9,28 +9,42 @@ final class LocalProvider: FileSystemProvider, @unchecked Sendable {
 
     func homeDirectory() async throws -> String { NSHomeDirectory() }
 
+    /// Metadata reads made by `list` (lstat, stat, package lookups); tests check the count.
+    static var metadataReads: Int { counterLock.lock(); defer { counterLock.unlock() }; return _reads }
+    private static let counterLock = NSLock()
+    nonisolated(unsafe) private static var _reads = 0
+    private static func countRead() { counterLock.lock(); _reads += 1; counterLock.unlock() }
+
+    /// One `lstat` per entry. Only symlinks get a second `stat` (is the target a folder?),
+    /// and only folders with an extension get a package lookup (`.app`, `.bundle`, …).
     func list(_ path: String) async throws -> [FileItem] {
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey,
-                                      .contentModificationDateKey, .isHiddenKey, .isPackageKey]
-        let url = URL(fileURLWithPath: path, isDirectory: true)
-        let urls = try fm.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: [])
-        return urls.map { u in
-            let name = u.lastPathComponent
-            let v = try? u.resourceValues(forKeys: Set(keys))
-            let isLink = v?.isSymbolicLink ?? false
-            var isDir = v?.isDirectory ?? false
-            if isLink {
-                isDir = (try? u.resolvingSymlinksInPath().resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
-            }
+        let names = try fm.contentsOfDirectory(atPath: path)
+        return names.compactMap { name in
             let full = PathUtil.join(path, name)
-            let mode = ((try? fm.attributesOfItem(atPath: full))?[.posixPermissions] as? NSNumber)?.intValue ?? 0
+            var st = stat()
+            Self.countRead()
+            guard lstat(full, &st) == 0 else { return nil }   // vanished since readdir
+            let type = st.st_mode & S_IFMT
+            let isLink = type == S_IFLNK
+            var isDir = type == S_IFDIR
+            if isLink {
+                var target = stat()
+                Self.countRead()
+                isDir = stat(full, &target) == 0 && (target.st_mode & S_IFMT) == S_IFDIR
+            }
+            var isPackage = false
+            if type == S_IFDIR && !(name as NSString).pathExtension.isEmpty {
+                Self.countRead()
+                isPackage = (try? URL(fileURLWithPath: full).resourceValues(forKeys: [.isPackageKey]))?.isPackage ?? false
+            }
+            let mtime = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9
             return FileItem(
                 name: name, path: full, isDirectory: isDir, isSymlink: isLink,
-                isPackage: v?.isPackage ?? false,
-                isHidden: name.hasPrefix(".") || (v?.isHidden ?? false),
-                size: Int64(v?.fileSize ?? 0),
-                modified: v?.contentModificationDate ?? .distantPast,
-                permissions: PathUtil.permissionString(mode: mode, isDirectory: isDir, isSymlink: isLink))
+                isPackage: isPackage,
+                isHidden: name.hasPrefix(".") || st.st_flags & UInt32(UF_HIDDEN) != 0,
+                size: type == S_IFDIR ? 0 : Int64(st.st_size),
+                modified: Date(timeIntervalSince1970: mtime),
+                permissions: PathUtil.permissionString(mode: Int(st.st_mode & 0o7777), isDirectory: isDir, isSymlink: isLink))
         }
     }
 

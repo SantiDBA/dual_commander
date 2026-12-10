@@ -71,5 +71,21 @@ final class LocalProvider: FileSystemProvider, @unchecked Sendable {
         try await Task.detached { try FileDocumentLoader.readLocalPrefix(path, maxBytes: maxBytes) }.value
     }
 
+    func fileStamp(_ path: String) async throws -> FileStamp {
+        let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        let a = try fm.attributesOfItem(atPath: real)
+        let size = (a[.size] as? NSNumber)?.int64Value ?? 0
+        let mtime = (a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        return FileStamp(size: size, mtime: Int64(mtime.rounded(.down)))
+    }
+
+    func writeFile(_ path: String, data: Data) async throws {
+        // Write the symlink's target, not over the link; atomic replace, then restore the mode.
+        let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        let mode = (try? fm.attributesOfItem(atPath: url.path))?[.posixPermissions]
+        try data.write(to: url, options: .atomic)
+        if let mode { try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path) }
+    }
+
     func close() async {}
 }

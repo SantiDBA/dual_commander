@@ -19,7 +19,18 @@ protocol FileSystemProvider: Sendable {
     func delete(_ paths: [String], toTrash: Bool) async throws
     /// Reads at most `maxBytes` from the start of a file; `truncated` is true when the file is longer.
     func readPrefix(_ path: String, maxBytes: Int) async throws -> (data: Data, truncated: Bool)
+    /// Size and modification time of a file (symlinks followed); throws if it does not exist.
+    func fileStamp(_ path: String) async throws -> FileStamp
+    /// Replaces a file's contents in place: permissions, owner and symlinks are kept.
+    func writeFile(_ path: String, data: Data) async throws
     func close() async
+}
+
+/// What the editor remembers about a file to notice that someone else changed it.
+/// Whole seconds, so local and remote stamps compare the same way.
+struct FileStamp: Equatable, Sendable {
+    var size: Int64
+    var mtime: Int64
 }
 
 enum Transfer {

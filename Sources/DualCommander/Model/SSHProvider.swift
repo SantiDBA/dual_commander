@@ -145,14 +145,14 @@ actor SSHProvider: FileSystemProvider {
 
     // MARK: Command helpers
 
-    private func runRemote(_ command: String) async throws -> ProcessResult {
+    private func runRemote(_ command: String, input: Data? = nil) async throws -> ProcessResult {
         try await ensureMaster()
-        return try await Shell.run(Self.ssh, muxOptions + ["--", info.host, command])
+        return try await Shell.run(Self.ssh, muxOptions + ["--", info.host, command], input: input)
     }
 
     @discardableResult
-    private func checked(_ command: String) async throws -> ProcessResult {
-        let r = try await runRemote(command)
+    private func checked(_ command: String, input: Data? = nil) async throws -> ProcessResult {
+        let r = try await runRemote(command, input: input)
         guard r.status == 0 else {
             throw AppError(r.stderr.isEmpty ? "Remote command failed (status \(r.status))" : r.stderrTrimmed)
         }
@@ -300,6 +300,34 @@ actor SSHProvider: FileSystemProvider {
         let r = try await checked("[ -f \(sq(path)) ] || { echo 'not a regular file' >&2; exit 1; }; head -c \(maxBytes + 1) -- \(sq(path))")
         let data = r.stdout
         return data.count > maxBytes ? (data.prefix(maxBytes), true) : (data, false)
+    }
+
+    func fileStamp(_ path: String) async throws -> FileStamp {
+        // GNU/busybox `stat -c`, else BSD `stat -f`. `sh -c` because the login shell may not be POSIX.
+        let script = "stat -L -c '%s %Y' -- \(sq(path)) 2>/dev/null || stat -L -f '%z %m' -- \(sq(path))"
+        let r = try await checked("sh -c \(sq(script))")
+        let f = r.stdoutString.split(whereSeparator: \.isWhitespace)
+        guard f.count == 2, let size = Int64(f[0]), let mtime = Int64(f[1]) else {
+            throw AppError("Cannot read the size and date of \((path as NSString).lastPathComponent)")
+        }
+        return FileStamp(size: size, mtime: mtime)
+    }
+
+    /// Streams `data` into a remote temp file, checks it arrived whole, then copies it over the
+    /// target with `cat >` so the target keeps its inode, mode, owner and symlinks. A dropped
+    /// connection therefore never leaves the target half-written.
+    func writeFile(_ path: String, data: Data) async throws {
+        let p = sq(path)
+        let script = """
+            [ ! -e \(p) ] || [ -f \(p) ] || { echo 'not a regular file' >&2; exit 1; }
+            t=$(mktemp) || exit 1
+            trap 'rm -f "$t"' EXIT
+            cat > "$t" || exit 1
+            n=$(wc -c < "$t")
+            [ $n -eq \(data.count) ] || { echo "upload incomplete ($n of \(data.count) bytes)" >&2; exit 1; }
+            cat "$t" > \(p)
+            """
+        try await checked("sh -c \(sq(script))", input: data)
     }
 
     func upload(_ localPath: String, to remotePath: String) async throws {

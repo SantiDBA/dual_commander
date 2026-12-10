@@ -129,3 +129,31 @@ final class SSHTransferIntegrationTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: dest), "partial copy not removed")
     }
 }
+
+extension SSHTransferIntegrationTests {
+    func testRemoteFileStampMatchesLocalAttributes() async throws {
+        let f = root.appendingPathComponent("src/it's.txt").path
+        try Data("hello".utf8).write(to: URL(fileURLWithPath: f))
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)], ofItemAtPath: f)
+        let s = try await ssh.fileStamp(f)
+        XCTAssertEqual(s, FileStamp(size: 5, mtime: 1_700_000_000))
+        do {
+            _ = try await ssh.fileStamp(root.appendingPathComponent("nope").path)
+            XCTFail("expected an error for a missing file")
+        } catch {}
+    }
+
+    func testRemoteWriteFileReplacesContentsAndKeepsPermissions() async throws {
+        let f = root.appendingPathComponent("src/it's.txt").path
+        try Data("old".utf8).write(to: URL(fileURLWithPath: f))
+        try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: f)
+        var payload = Data(count: 3 << 20)
+        payload.withUnsafeMutableBytes { arc4random_buf($0.baseAddress!, 3 << 20) }
+        try await ssh.writeFile(f, data: payload)
+        XCTAssertEqual(FileManager.default.contents(atPath: f), payload)
+        let mode = try FileManager.default.attributesOfItem(atPath: f)[.posixPermissions] as? Int
+        XCTAssertEqual(mode, 0o640)
+        let s = try await ssh.fileStamp(f)
+        XCTAssertEqual(s.size, Int64(3 << 20))
+    }
+}

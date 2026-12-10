@@ -33,6 +33,35 @@ final class SSHTransferIntegrationTests: XCTestCase {
         FileItem(name: (path as NSString).lastPathComponent, path: path, isDirectory: true)
     }
 
+    func testRemoteReadPrefixIsByteExactAndReportsTruncation() async throws {
+        try write("src/a.bin", mib: 1)
+        let path = root.appendingPathComponent("src/a.bin").path
+        let full = try await ssh.readPrefix(path, maxBytes: 1 << 20)
+        XCTAssertFalse(full.truncated)
+        XCTAssertEqual(full.data, FileManager.default.contents(atPath: path))
+
+        let cut = try await ssh.readPrefix(path, maxBytes: 1000)
+        XCTAssertTrue(cut.truncated)
+        XCTAssertEqual(cut.data, FileManager.default.contents(atPath: path)?.prefix(1000))
+
+        let odd = root.appendingPathComponent("src/it's a file.txt").path
+        try Data("x".utf8).write(to: URL(fileURLWithPath: odd))
+        let small = try await ssh.readPrefix(odd, maxBytes: 10)
+        XCTAssertEqual(small.data, Data("x".utf8))
+    }
+
+    func testRemoteReadPrefixRejectsNonRegularFiles() async throws {
+        // A FIFO would block `head` forever; the viewer must refuse it instead.
+        let fifo = root.appendingPathComponent("src/pipe").path
+        try FileManager.default.createDirectory(atPath: root.appendingPathComponent("src").path,
+                                                withIntermediateDirectories: true)
+        XCTAssertEqual(mkfifo(fifo, 0o644), 0)
+        do {
+            _ = try await ssh.readPrefix(fifo, maxBytes: 10)
+            XCTFail("expected an error for a FIFO")
+        } catch {}
+    }
+
     func testRemoteTreeSize() async throws {
         try write("src/a.bin", mib: 2)
         try write("src/sub/b.bin", mib: 1)

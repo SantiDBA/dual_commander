@@ -66,10 +66,17 @@ enum FileDocumentLoader {
 
     /// Reads at most `maxBytes` of a local file; `truncated` is true when more exist.
     static func readLocalPrefix(_ path: String, maxBytes: Int = viewerLimit) throws -> (data: Data, truncated: Bool) {
-        guard let h = FileHandle(forReadingAtPath: path) else {
-            throw AppError("Cannot open \((path as NSString).lastPathComponent)")
-        }
+        let name = (path as NSString).lastPathComponent
+        // O_NONBLOCK so opening a FIFO cannot hang; then only regular files are read.
+        let fd = open(path, O_RDONLY | O_NONBLOCK)
+        guard fd >= 0 else { throw AppError("Cannot open \(name)") }
+        let h = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? h.close() }
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG else {
+            throw AppError("\(name) is not a regular file")
+        }
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK)
         let data = try h.read(upToCount: maxBytes + 1) ?? Data()
         return data.count > maxBytes ? (data.prefix(maxBytes), true) : (data, false)
     }

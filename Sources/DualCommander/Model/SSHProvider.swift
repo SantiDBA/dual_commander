@@ -293,6 +293,15 @@ actor SSHProvider: FileSystemProvider {
 
     // MARK: Transfers
 
+    func readPrefix(_ path: String, maxBytes: Int) async throws -> (data: Data, truncated: Bool) {
+        // One byte more than the cap tells whether the file is longer. `head -c` exists on
+        // GNU, BSD and busybox; stdout carries the raw bytes over the mux connection.
+        // `[ -f ]` first: a FIFO or device would block `head` forever.
+        let r = try await checked("[ -f \(sq(path)) ] || { echo 'not a regular file' >&2; exit 1; }; head -c \(maxBytes + 1) -- \(sq(path))")
+        let data = r.stdout
+        return data.count > maxBytes ? (data.prefix(maxBytes), true) : (data, false)
+    }
+
     func upload(_ localPath: String, to remotePath: String) async throws {
         try await sftpBatch(["put -r -p \(sftpQuote(localPath)) \(sftpQuote(remotePath))"])
     }

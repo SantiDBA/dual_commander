@@ -26,15 +26,33 @@ struct DualCommanderApp: App {
                 .environment(model)
         }
         .defaultSize(width: 1200, height: 720)
-        .commands { CommanderCommands(model: model) }
+        .commands {
+            CommanderCommands(model: model)
+            TextEditingCommands()   // Edit ▸ Find (⌘F) drives the viewer's find bar
+            // Viewers open only via F3, so drop SwiftUI's "New Viewer Window". An empty File
+            // menu is hidden along with its Close item, so provide Close (⌘W) explicitly.
+            CommandGroup(replacing: .newItem) {
+                Button("Close Window") { NSApp.keyWindow?.performClose(nil) }
+                    .keyboardShortcut("w")
+            }
+        }
+
+        WindowGroup("Viewer", id: "viewer", for: UUID.self) { $id in
+            ViewerView(requestID: id)
+                .environment(model)
+        }
+        .defaultSize(width: 900, height: 640)
     }
 }
 
 struct CommanderCommands: Commands {
     let model: AppModel
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
         CommandMenu("Commander") {
+            Button("View") { if let id = model.requestView() { openWindow(id: "viewer", value: id) } }
+                .keyboardShortcut(.function(3), modifiers: [])
             Button("Rename…") { model.requestRename() }
                 .keyboardShortcut(.function(2), modifiers: [])
             Button("Copy to Other Pane") { model.copySelection() }

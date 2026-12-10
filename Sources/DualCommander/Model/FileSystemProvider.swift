@@ -17,6 +17,8 @@ protocol FileSystemProvider: Sendable {
     func copyWithin(_ from: String, to: String) async throws
     /// `toTrash` is honored only where a Trash exists (local disk); remote deletes are permanent.
     func delete(_ paths: [String], toTrash: Bool) async throws
+    /// Reads at most `maxBytes` from the start of a file; `truncated` is true when the file is longer.
+    func readPrefix(_ path: String, maxBytes: Int) async throws -> (data: Data, truncated: Bool)
     func close() async
 }
 

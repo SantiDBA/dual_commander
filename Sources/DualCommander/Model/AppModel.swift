@@ -24,6 +24,8 @@ final class AppModel {
     private var currentTask: Task<Void, Never>?
     var errorMessage: String?
     private(set) var sshHosts: [String] = []
+    /// Files open in F3 viewer windows, keyed by the window's value.
+    var viewers: [UUID: ViewerRequest] = [:]
 
     // Prompts / dialogs
     var connectSide: Side?
@@ -128,6 +130,24 @@ final class AppModel {
         } else {
             NSWorkspace.shared.open(URL(fileURLWithPath: item.path))
         }
+    }
+
+    /// Registers the item under the cursor for an F3 viewer window and returns its id
+    /// (the caller opens the window). Directories and the parent entry are ignored.
+    func requestView() -> UUID? {
+        let pane = activePane
+        guard let item = pane.selectedItems.first else { return nil }
+        if item.isDirectory && !item.isPackage {
+            Task { await pane.navigate(to: item.path) }
+            return nil
+        }
+        guard !item.isDirectory else {
+            errorMessage = "\(item.name) is a package; F3 views files only."
+            return nil
+        }
+        let r = ViewerRequest(provider: pane.provider, path: item.path, name: item.name, size: item.size)
+        viewers[r.id] = r
+        return r.id
     }
 
     func revealInFinder(_ item: FileItem) {

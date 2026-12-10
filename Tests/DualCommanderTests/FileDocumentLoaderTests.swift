@@ -87,4 +87,13 @@ final class FileDocumentLoaderTests: XCTestCase {
         XCTAssertEqual(cut.data.count, 4)
         XCTAssertTrue(cut.truncated)
     }
+
+    func testReadPrefixRejectsFIFOWithoutBlocking() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dcmd-fdl-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fifo = dir.appendingPathComponent("pipe").path
+        XCTAssertEqual(mkfifo(fifo, 0o644), 0)
+        XCTAssertThrowsError(try FileDocumentLoader.readLocalPrefix(fifo, maxBytes: 10))
+    }
 }

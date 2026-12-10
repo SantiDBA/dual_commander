@@ -69,11 +69,13 @@ struct ContentView: View {
 /// Norton Commander–style bottom bar.
 struct FunctionBar: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         HStack(spacing: 4) {
             Group {
                 key("F2", "Rename") { model.requestRename() }
+                key("F3", "View") { if let id = model.requestView() { openWindow(id: "viewer", value: id) } }
                 key("F5", "Copy") { model.copySelection() }
                 key("F6", "Move") { model.moveSelection() }
                 key("F7", "New Folder") { model.requestMkdir() }

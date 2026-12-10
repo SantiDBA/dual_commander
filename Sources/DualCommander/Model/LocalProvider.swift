@@ -67,5 +67,9 @@ final class LocalProvider: FileSystemProvider, @unchecked Sendable {
         }
     }
 
+    func readPrefix(_ path: String, maxBytes: Int) async throws -> (data: Data, truncated: Bool) {
+        try await Task.detached { try FileDocumentLoader.readLocalPrefix(path, maxBytes: maxBytes) }.value
+    }
+
     func close() async {}
 }

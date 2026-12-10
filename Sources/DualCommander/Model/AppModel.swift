@@ -423,6 +423,8 @@ final class AppModel {
     // MARK: Marks
 
     /// `+` (true) or `-` (false) asks for a pattern to mark or unmark in the active pane.
+    /// Set by ⌘F; the pane on that side focuses its filter field and clears it.
+    var focusFilter: Side?
     var markPatternAdds: Bool?
     var markPatternText = "*"
 

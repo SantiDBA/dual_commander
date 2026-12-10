@@ -4,6 +4,7 @@ struct PaneView: View {
     @Environment(AppModel.self) private var model
     @Bindable var pane: PaneModel
     var focus: FocusState<Side?>.Binding
+    @FocusState private var filterFocused: Bool
 
     private var isActive: Bool { model.active == pane.side }
 
@@ -20,6 +21,11 @@ struct PaneView: View {
                 .fill(isActive ? Color.accentColor : .clear)
                 .frame(height: 2)
         }
+        .onChange(of: model.focusFilter) { _, side in
+            guard side == pane.side else { return }
+            filterFocused = true
+            model.focusFilter = nil
+        }
     }
 
     // MARK: Header
@@ -35,6 +41,7 @@ struct PaneView: View {
                 .help("Parent folder (Backspace)")
             Button { Task { await pane.reload() } } label: { Image(systemName: "arrow.clockwise") }
                 .help("Refresh (⌘R)")
+            filterField
             Toggle(isOn: $pane.showHidden) { Image(systemName: pane.showHidden ? "eye" : "eye.slash") }
                 .toggleStyle(.button)
                 .help("Show hidden files (⌘⇧.)")
@@ -42,6 +49,20 @@ struct PaneView: View {
         .buttonStyle(.borderless)
         .padding(6)
         .background(isActive ? Color.accentColor.opacity(0.08) : Color.clear)
+    }
+
+    private var filterField: some View {
+        TextField("Filter", text: $pane.filterText)
+            .textFieldStyle(.roundedBorder)
+            .frame(width: pane.filterText.isEmpty && !filterFocused ? 70 : 130)
+            .focused($filterFocused)
+            .onSubmit { focus.wrappedValue = pane.side }
+            .onKeyPress(.escape) {
+                pane.filterText = ""
+                focus.wrappedValue = pane.side
+                return .handled
+            }
+            .help("Show only names containing this text (⌘F, Esc clears)")
     }
 
     private var sourceMenu: some View {
@@ -188,6 +209,17 @@ struct PaneView: View {
             }
             return .handled
         }
+        .onKeyPress(.escape) {
+            guard !pane.filterText.isEmpty else { return .ignored }
+            pane.filterText = ""
+            return .handled
+        }
+        // Type-ahead: printable keys without ⌘/⌃/⌥ jump to the first matching name.
+        .onKeyPress(phases: .down) { press in
+            guard press.modifiers.isSubset(of: [.shift]), Self.isTypeAheadKey(press.characters) else { return .ignored }
+            pane.typeAhead(press.characters)
+            return .handled
+        }
         .onKeyPress(.tab) {
             model.switchPane()
             return .handled
@@ -204,6 +236,13 @@ struct PaneView: View {
         .overlay {
             if pane.isLoading && pane.items.isEmpty { ProgressView() }
         }
+    }
+
+    /// One printable character that is not a marking key (Space, +, -, *).
+    static func isTypeAheadKey(_ chars: String) -> Bool {
+        guard chars.count == 1, !"+-* ".contains(chars) else { return false }
+        let printable = CharacterSet.alphanumerics.union(.punctuationCharacters).union(.symbols)
+        return chars.unicodeScalars.allSatisfy { printable.contains($0) && !(0xF700...0xF8FF).contains($0.value) }
     }
 
     @ViewBuilder

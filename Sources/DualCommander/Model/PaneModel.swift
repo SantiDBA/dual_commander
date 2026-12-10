@@ -25,6 +25,15 @@ final class PaneModel {
         didSet { applySort() }
     }
     var showHidden = false { didSet { applySort() } }
+    /// Quick filter: shows only names containing this text (case-insensitive). Cleared when
+    /// the folder changes; the parent entry always stays.
+    var filterText = "" {
+        didSet {
+            guard filterText != oldValue else { return }
+            applySort()
+            selection.formIntersection(items.map(\.id))
+        }
+    }
     private(set) var isLoading = false
     var loadError: String?
 
@@ -41,7 +50,7 @@ final class PaneModel {
     var summary: String {
         let entries = items.filter { !$0.isParent }
         let sel = selectedItems
-        if sel.isEmpty { return "\(entries.count) items" }
+        if sel.isEmpty { return "\(entries.count) items" + (filterText.isEmpty ? "" : " (filtered)") }
         let bytes = sel.filter { !$0.isDirectory }.reduce(Int64(0)) { $0 + $1.size }
         let verb = items.contains { marked.contains($0.id) } ? "marked" : "selected"
         return "\(sel.count) of \(entries.count) \(verb) · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))"
@@ -63,7 +72,7 @@ final class PaneModel {
             let list = try await provider.list(target)
             guard gen == generation else { return }
             let previous = selection
-            if target != path { marked = [] }
+            if target != path { marked = []; filterText = "" }
             path = target
             pathField = target
             allItems = list
@@ -105,6 +114,7 @@ final class PaneModel {
         items = []
         selection = []
         marked = []
+        filterText = ""
         let start = initialPath.flatMap { $0.isEmpty ? nil : PathUtil.resolve($0, base: home, home: home) } ?? home
         await navigate(to: start)
         if loadError != nil && start != home { await navigate(to: home) }
@@ -144,10 +154,36 @@ final class PaneModel {
 
     func clearMarks() { marked = [] }
 
+    // MARK: Type-ahead
+
+    private var typeBuffer = ""
+    private var lastTyped = Date.distantPast
+    /// Typing pause after which a new search starts.
+    static let typeAheadReset: TimeInterval = 1
+
+    /// Moves the cursor to the first shown name starting with the typed text. A pause
+    /// starts a new search; when the grown text matches nothing, the new character alone
+    /// is tried. Returns false (cursor unchanged) when nothing matches.
+    @discardableResult
+    func typeAhead(_ chars: String, at now: Date = Date()) -> Bool {
+        if now.timeIntervalSince(lastTyped) > Self.typeAheadReset { typeBuffer = "" }
+        lastTyped = now
+        for candidate in [typeBuffer + chars, chars] {
+            if let hit = items.first(where: { !$0.isParent && $0.name.lowercased().hasPrefix(candidate.lowercased()) }) {
+                typeBuffer = candidate
+                selection = [hit.id]
+                return true
+            }
+        }
+        typeBuffer = ""
+        return false
+    }
+
     // MARK: Sorting
 
     private func applySort() {
         var list = allItems.filter { showHidden || !$0.isHidden }
+        if !filterText.isEmpty { list = list.filter { $0.name.localizedCaseInsensitiveContains(filterText) } }
         let order = sortOrder
         list.sort { a, b in
             if a.isDirectory != b.isDirectory { return a.isDirectory }

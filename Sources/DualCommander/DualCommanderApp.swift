@@ -99,6 +99,8 @@ struct CommanderCommands: Commands {
                 .keyboardShortcut(.upArrow, modifiers: .command)
             Button("Toggle Hidden Files") { model.activePane.showHidden.toggle() }
                 .keyboardShortcut(".", modifiers: [.command, .shift])
+            Button("Filter…") { model.focusFilter = model.active }
+                .keyboardShortcut("f", modifiers: .command)
             Button("Switch Pane") { model.switchPane() }
                 .keyboardShortcut("\t", modifiers: .control)
             Divider()

@@ -12,7 +12,7 @@ final class SSHTransferIntegrationTests: XCTestCase {
         guard let port = ProcessInfo.processInfo.environment["DCMD_TEST_SSH_PORT"].flatMap(Int.init) else {
             throw XCTSkip("DCMD_TEST_SSH_PORT not set (run scripts/test_sshd.sh start)")
         }
-        ssh = SSHProvider(SSHConnectionInfo(host: "127.0.0.1", user: NSUserName(), port: port))
+        ssh = TestSSH.provider(port: port)
         try await ssh.connect()
         root = URL(fileURLWithPath: "/tmp/dcmd-it-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: root.appendingPathComponent("src/sub"), withIntermediateDirectories: true)

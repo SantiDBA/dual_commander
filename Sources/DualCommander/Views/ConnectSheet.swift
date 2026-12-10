@@ -51,13 +51,13 @@ struct ConnectSheet: View {
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxHeight: 90)
+                .frame(minHeight: 36, maxHeight: 90)   // without a minimum it collapses to zero height
             }
 
             HStack {
                 if connecting { ProgressView().controlSize(.small); Text("Connecting…").foregroundStyle(.secondary) }
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { model.answerHostKey(false); dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Connect") { connect() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(host.trimmingCharacters(in: .whitespaces).isEmpty || connecting)
@@ -65,6 +65,7 @@ struct ConnectSheet: View {
         }
         .padding(20)
         .frame(width: 460)
+        .hostKeyPrompt(model)
     }
 
     private func connect() {

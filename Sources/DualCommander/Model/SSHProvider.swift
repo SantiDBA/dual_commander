@@ -15,6 +15,19 @@ struct SSHConnectionInfo: Hashable, Sendable {
     }
 }
 
+/// A server's host key that is not in known_hosts yet, offered to the user before trusting it.
+struct HostKeyPrompt: Sendable {
+    /// What the user typed (alias or host, with port when not 22).
+    let host: String
+    /// `ssh-keygen -l` lines, e.g. `256 SHA256:… [host]:2222 (ED25519)`.
+    let fingerprints: [String]
+    /// Where the key is saved when trusted.
+    let knownHostsFile: String
+}
+
+/// Asks whether to trust a host key; true saves it and connects.
+typealias HostKeyTrust = @Sendable (HostKeyPrompt) async -> Bool
+
 /// Remote file system over the system OpenSSH client (`/usr/bin/ssh` + `/usr/bin/sftp`).
 ///
 /// One ControlMaster connection is kept per provider; every listing/command/transfer
@@ -43,8 +56,15 @@ actor SSHProvider: FileSystemProvider {
         "ssh://\(info.user ?? "")@\(info.host):\(info.port ?? 22)"
     }
 
-    init(_ info: SSHConnectionInfo, controlDirectory: URL? = nil) {
+    /// known_hosts override (tests); nil = the user's ssh configuration.
+    private let knownHostsFile: String?
+    private let trustHostKey: HostKeyTrust?
+
+    init(_ info: SSHConnectionInfo, controlDirectory: URL? = nil,
+         knownHostsFile: String? = nil, trustHostKey: HostKeyTrust? = nil) {
         self.info = info
+        self.knownHostsFile = knownHostsFile
+        self.trustHostKey = trustHostKey
         self.endpointID = Self.endpointID(for: info)
         self.title = info.display
         self.controlDirectory = controlDirectory ?? Self.makeControlDirectoryURL()
@@ -78,15 +98,28 @@ actor SSHProvider: FileSystemProvider {
 
     // MARK: Connection
 
-    private var baseOptions: [String] {
-        var o = ["-o", "ControlPath=\(controlPath)",
-                 "-o", "ServerAliveInterval=30",
+    /// Port, user and timeouts. ssh keeps the FIRST value given for an option, so host-key
+    /// options are passed before these and never repeated.
+    private var commonOptions: [String] {
+        var o = ["-o", "ServerAliveInterval=30",
                  "-o", "ServerAliveCountMax=4",
-                 "-o", "ConnectTimeout=15",
-                 "-o", "StrictHostKeyChecking=accept-new"]
+                 "-o", "ConnectTimeout=15"]
         if let port = info.port { o += ["-o", "Port=\(port)"] }
         if let user = info.user, !user.isEmpty { o += ["-o", "User=\(user)"] }
         return o
+    }
+
+    /// Never trust a host key silently: unknown keys go through `trustHostKey` first.
+    private var hostKeyOptions: [String] {
+        var o = ["-o", "StrictHostKeyChecking=yes"]
+        if let knownHostsFile {
+            o += ["-o", "UserKnownHostsFile=\(knownHostsFile)", "-o", "GlobalKnownHostsFile=/dev/null"]
+        }
+        return o
+    }
+
+    private var baseOptions: [String] {
+        ["-o", "ControlPath=\(controlPath)"] + hostKeyOptions + commonOptions
     }
 
     /// Options for commands that ride the existing master connection.
@@ -106,6 +139,17 @@ actor SSHProvider: FileSystemProvider {
     }
 
     private func startMaster() async throws {
+        do {
+            try await launchMaster()
+        } catch let e as HostKeyUnknown {
+            try await trustUnknownHostKey(after: e.log)
+            try await launchMaster()
+        }
+    }
+
+    private struct HostKeyUnknown: Error { let log: String }
+
+    private func launchMaster() async throws {
         let fm = FileManager.default
         try prepareControlDirectory()
         try? fm.removeItem(atPath: controlPath)
@@ -151,6 +195,15 @@ actor SSHProvider: FileSystemProvider {
                 SSHMasterRegistry.shared.remove(p)
                 let msg = ((try? String(contentsOf: log, encoding: .utf8)) ?? "")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
+                if msg.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
+                    throw AppError("""
+                        The host key of \(info.display) has changed since you last connected. \
+                        Someone could be intercepting the connection, or the server was reinstalled. \
+                        Dual Commander will not connect. If the change is expected, remove the old key \
+                        with `ssh-keygen -R <host>` and connect again.
+                        """)
+                }
+                if msg.contains("Host key verification failed") { throw HostKeyUnknown(log: msg) }
                 throw AppError(msg.isEmpty
                     ? "ssh to \(info.display) exited with status \(p.terminationStatus)"
                     : "ssh to \(info.display) failed:\n\(msg)")
@@ -165,6 +218,79 @@ actor SSHProvider: FileSystemProvider {
         master = nil
         SSHMasterRegistry.shared.remove(p)
         throw AppError("Timed out connecting to \(info.display)")
+    }
+
+    // MARK: Host keys
+
+    /// Fetches the server's key with a connection that authenticates nothing, shows its
+    /// fingerprint, and on trust appends it to the user's known_hosts.
+    private func trustUnknownHostKey(after log: String) async throws {
+        let notTrusted = "The host key of \(info.display) is not trusted, so Dual Commander did not connect."
+        guard let trustHostKey else { throw AppError(notTrusted) }
+
+        let probe = workDir.appendingPathComponent("probe_known_hosts")
+        FileManager.default.createFile(atPath: probe.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        defer { try? FileManager.default.removeItem(at: probe) }
+        let probeArgs = ["-o", "ControlPath=none", "-o", "ControlMaster=no",
+                         "-o", "UserKnownHostsFile=\(probe.path)", "-o", "GlobalKnownHostsFile=/dev/null",
+                         "-o", "StrictHostKeyChecking=accept-new", "-o", "UpdateHostKeys=no",
+                         "-o", "BatchMode=yes", "-o", "PreferredAuthentications=none",
+                         "-o", "PubkeyAuthentication=no", "-o", "PasswordAuthentication=no",
+                         "-o", "KbdInteractiveAuthentication=no", "-o", "GSSAPIAuthentication=no",
+                         "-o", "HostbasedAuthentication=no"]
+            + commonOptions + ["--", info.host, "true"]
+        let r = try await Shell.run(Self.ssh, probeArgs)   // fails at auth by design
+        let lines = (try? String(contentsOf: probe, encoding: .utf8)) ?? ""
+        guard !lines.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw AppError("Could not read the host key of \(info.display):\n\(r.stderrTrimmed.isEmpty ? log : r.stderrTrimmed)")
+        }
+        let fp = try await Shell.run("/usr/bin/ssh-keygen", ["-lf", probe.path])
+        let fingerprints = fp.stdoutString.split(separator: "\n").map(String.init)
+        guard fp.status == 0, !fingerprints.isEmpty else { throw AppError("Could not fingerprint the host key of \(info.display)") }
+
+        let target = try await userKnownHostsFile()
+        guard await trustHostKey(HostKeyPrompt(host: info.display, fingerprints: fingerprints,
+                                               knownHostsFile: target)) else {
+            throw AppError(notTrusted)
+        }
+        try Self.append(lines, toKnownHosts: target)
+    }
+
+    /// The first UserKnownHostsFile ssh would use for this host (from `ssh -G`).
+    private func userKnownHostsFile() async throws -> String {
+        if let knownHostsFile { return knownHostsFile }
+        let r = try await Shell.run(Self.ssh, ["-G"] + commonOptions + ["--", info.host])
+        let line = r.stdoutString.split(separator: "\n").first { $0.hasPrefix("userknownhostsfile ") }
+        let value = line.map { String($0.dropFirst("userknownhostsfile ".count)) } ?? ""
+        // One path with spaces, or several space-separated paths: prefer an existing whole value.
+        let path = FileManager.default.fileExists(atPath: value) ? value : String(value.split(separator: " ").first ?? "")
+        guard path.hasPrefix("/"), path != "/dev/null" else {
+            throw AppError("Your ssh configuration has no known_hosts file to save the host key of \(info.display) in.")
+        }
+        return path
+    }
+
+    nonisolated static func append(_ lines: String, toKnownHosts path: String) throws {
+        let fm = FileManager.default
+        let dir = (path as NSString).deletingLastPathComponent
+        if !fm.fileExists(atPath: dir) {
+            try fm.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+        if !fm.fileExists(atPath: path) {
+            guard fm.createFile(atPath: path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+                throw AppError("Cannot create \(path)")
+            }
+        }
+        let h = try FileHandle(forUpdating: URL(fileURLWithPath: path))
+        defer { try? h.close() }
+        let end = try h.seekToEnd()
+        var text = lines.hasSuffix("\n") ? lines : lines + "\n"
+        if end > 0 {
+            try h.seek(toOffset: end - 1)
+            if h.readData(ofLength: 1) != Data("\n".utf8) { text = "\n" + text }
+            try h.seekToEnd()
+        }
+        try h.write(contentsOf: Data(text.utf8))
     }
 
     func close() async {

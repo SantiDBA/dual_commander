@@ -67,6 +67,7 @@ final class AppModel {
 
     /// Cancels the running operation (transfer, download, connect…).
     func cancelCurrentOperation() {
+        answerHostKey(false)
         guard let task = currentTask else { return }
         busyMessage = "Cancelling…"
         transferProgress?.cancel()
@@ -97,8 +98,41 @@ final class AppModel {
 
     // MARK: Connections
 
+    /// An unknown SSH host key waiting for the user's decision.
+    private(set) var hostKeyQuestion: HostKeyPrompt?
+    private var hostKeyAnswer: CheckedContinuation<Bool, Never>?
+
+    /// Shows the host-key prompt and waits for Trust (true) or Cancel (false).
+    func askHostKey(_ prompt: HostKeyPrompt) async -> Bool {
+        answerHostKey(false)   // never leave an earlier question hanging
+        return await withCheckedContinuation { c in
+            hostKeyAnswer = c
+            hostKeyQuestion = prompt
+        }
+    }
+
+    func answerHostKey(_ trust: Bool) {
+        let c = hostKeyAnswer
+        hostKeyAnswer = nil
+        hostKeyQuestion = nil
+        c?.resume(returning: trust)
+    }
+
+    var hostKeyMessage: String {
+        guard let q = hostKeyQuestion else { return "" }
+        return """
+            Dual Commander has never connected to \(q.host). Its key fingerprint is:
+
+            \(q.fingerprints.joined(separator: "\n"))
+
+            Compare it with the fingerprint the server's administrator gave you. Trusting saves it to \(q.knownHostsFile).
+            """
+    }
+
     func connect(side: Side, info: SSHConnectionInfo) async throws {
-        let p = SSHProvider(info)
+        let p = SSHProvider(info, trustHostKey: { [weak self] prompt in
+            await self?.askHostKey(prompt) ?? false
+        })
         do {
             try await p.connect()
             let home = try await p.homeDirectory()

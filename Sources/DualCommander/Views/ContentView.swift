@@ -66,6 +66,8 @@ struct ContentView: View {
         } message: {
             Text(model.riskyOpenMessage)
         }
+        // While the connect sheet is up it presents the prompt itself (a sheet blocks alerts here).
+        .hostKeyPrompt(model, when: model.connectSide == nil)
         .alert("Error", isPresented: Binding(
             get: { model.errorMessage != nil },
             set: { if !$0 { model.errorMessage = nil } })) {
@@ -129,5 +131,19 @@ struct FunctionBar: View {
             }
         }
         .controlSize(.small)
+    }
+}
+
+extension View {
+    /// The "Unknown host key" question an SSH connection is waiting on.
+    func hostKeyPrompt(_ model: AppModel, when enabled: Bool = true) -> some View {
+        alert("Unknown host key", isPresented: Binding(
+            get: { enabled && model.hostKeyQuestion != nil },
+            set: { if !$0 { model.answerHostKey(false) } })) {
+            Button("Cancel", role: .cancel) { model.answerHostKey(false) }
+            Button("Trust and Connect") { model.answerHostKey(true) }
+        } message: {
+            Text(model.hostKeyMessage)
+        }
     }
 }

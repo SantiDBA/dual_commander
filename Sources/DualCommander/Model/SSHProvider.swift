@@ -35,9 +35,13 @@ actor SSHProvider: FileSystemProvider {
     private static let ssh = "/usr/bin/ssh"
     private static let sftp = "/usr/bin/sftp"
 
+    nonisolated static func endpointID(for info: SSHConnectionInfo) -> String {
+        "ssh://\(info.user ?? "")@\(info.host):\(info.port ?? 22)"
+    }
+
     init(_ info: SSHConnectionInfo) {
         self.info = info
-        self.endpointID = "ssh://\(info.user ?? "")@\(info.host):\(info.port ?? 22)"
+        self.endpointID = Self.endpointID(for: info)
         self.title = info.display
         // Unix socket paths are limited to ~104 bytes, so keep this short.
         self.controlPath = "/tmp/dcmd-\(UUID().uuidString.prefix(8)).sock"

@@ -8,6 +8,7 @@ struct PaneView: View {
     @FocusState private var pathFocused: Bool
     @State private var editingPath = false
     @State private var pathBarWidth: CGFloat = 0
+    @State private var dropTargeted = false
 
     private var isActive: Bool { model.active == pane.side }
 
@@ -238,7 +239,7 @@ struct PaneView: View {
     // MARK: Table
 
     private var table: some View {
-        Table(pane.items, selection: $pane.selection, sortOrder: $pane.sortOrder) {
+        Table(of: FileItem.self, selection: $pane.selection, sortOrder: $pane.sortOrder) {
             TableColumn("Name", value: \.name, comparator: .localizedStandard) { item in
                 let isMarked = pane.marked.contains(item.id)
                 HStack(spacing: 6) {
@@ -277,6 +278,26 @@ struct PaneView: View {
                     .foregroundStyle(.secondary)
             }
             .width(min: 70, ideal: 85)
+        } rows: {
+            ForEach(pane.items) { item in
+                TableRow(item).itemProvider { dragProvider(for: item) }
+            }
+        }
+        // Drop from Finder or the other pane: copy, or move with ⌘ held (as in Finder).
+        .onDrop(of: [.fileURL, DragDrop.paneItemType], isTargeted: $dropTargeted) { providers in
+            let move = NSEvent.modifierFlags.contains(.command)
+            let side = pane.side
+            Task {
+                let got = await DragDrop.collect(providers)
+                model.handleDrop(urls: got.urls, payloads: got.payloads, on: side, move: move)
+            }
+            return true
+        }
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 4).strokeBorder(Color.accentColor, lineWidth: 2)
+                    .allowsHitTesting(false)
+            }
         }
         .contextMenu(forSelectionType: FileItem.ID.self) { ids in
             contextMenu(for: ids)
@@ -327,7 +348,14 @@ struct PaneView: View {
         }
     }
 
-    /// One printable character that is not a marking key (Space, +, -, *).
+    /// Local rows drag as file URLs (Finder copies them); remote rows as an in-app payload.
+    private func dragProvider(for item: FileItem) -> NSItemProvider? {
+        guard !item.isParent else { return nil }
+        return DragDrop.provider(for: item, side: pane.side, endpoint: pane.provider.endpointID,
+                                 isRemote: pane.provider.isRemote)
+    }
+
+        /// One printable character that is not a marking key (Space, +, -, *).
     static func isTypeAheadKey(_ chars: String) -> Bool {
         guard chars.count == 1, !"+-* ".contains(chars) else { return false }
         let printable = CharacterSet.alphanumerics.union(.punctuationCharacters).union(.symbols)

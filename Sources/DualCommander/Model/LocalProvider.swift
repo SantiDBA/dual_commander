@@ -19,33 +19,41 @@ final class LocalProvider: FileSystemProvider, @unchecked Sendable {
     /// and only folders with an extension get a package lookup (`.app`, `.bundle`, …).
     func list(_ path: String) async throws -> [FileItem] {
         let names = try fm.contentsOfDirectory(atPath: path)
-        return names.compactMap { name in
-            let full = PathUtil.join(path, name)
-            var st = stat()
-            Self.countRead()
-            guard lstat(full, &st) == 0 else { return nil }   // vanished since readdir
-            let type = st.st_mode & S_IFMT
-            let isLink = type == S_IFLNK
-            var isDir = type == S_IFDIR
-            if isLink {
-                var target = stat()
-                Self.countRead()
-                isDir = stat(full, &target) == 0 && (target.st_mode & S_IFMT) == S_IFDIR
-            }
-            var isPackage = false
-            if type == S_IFDIR && !(name as NSString).pathExtension.isEmpty {
-                Self.countRead()
-                isPackage = (try? URL(fileURLWithPath: full).resourceValues(forKeys: [.isPackageKey]))?.isPackage ?? false
-            }
-            let mtime = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9
-            return FileItem(
-                name: name, path: full, isDirectory: isDir, isSymlink: isLink,
-                isPackage: isPackage,
-                isHidden: name.hasPrefix(".") || st.st_flags & UInt32(UF_HIDDEN) != 0,
-                size: type == S_IFDIR ? 0 : Int64(st.st_size),
-                modified: Date(timeIntervalSince1970: mtime),
-                permissions: PathUtil.permissionString(mode: Int(st.st_mode & 0o7777), isDirectory: isDir, isSymlink: isLink))
+        return names.compactMap { Self.item(name: $0, path: PathUtil.join(path, $0)) }   // nil: vanished since readdir
+    }
+
+    /// The entry at one path (a Finder drop), or nil when it does not exist.
+    static func item(atPath path: String) -> FileItem? {
+        let p = PathUtil.normalize(path)
+        guard p != "/" else { return nil }
+        return item(name: (p as NSString).lastPathComponent, path: p)
+    }
+
+    private static func item(name: String, path full: String) -> FileItem? {
+        var st = stat()
+        countRead()
+        guard lstat(full, &st) == 0 else { return nil }
+        let type = st.st_mode & S_IFMT
+        let isLink = type == S_IFLNK
+        var isDir = type == S_IFDIR
+        if isLink {
+            var target = stat()
+            countRead()
+            isDir = stat(full, &target) == 0 && (target.st_mode & S_IFMT) == S_IFDIR
         }
+        var isPackage = false
+        if type == S_IFDIR && !(name as NSString).pathExtension.isEmpty {
+            countRead()
+            isPackage = (try? URL(fileURLWithPath: full).resourceValues(forKeys: [.isPackageKey]))?.isPackage ?? false
+        }
+        let mtime = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9
+        return FileItem(
+            name: name, path: full, isDirectory: isDir, isSymlink: isLink,
+            isPackage: isPackage,
+            isHidden: name.hasPrefix(".") || st.st_flags & UInt32(UF_HIDDEN) != 0,
+            size: type == S_IFDIR ? 0 : Int64(st.st_size),
+            modified: Date(timeIntervalSince1970: mtime),
+            permissions: PathUtil.permissionString(mode: Int(st.st_mode & 0o7777), isDirectory: isDir, isSymlink: isLink))
     }
 
     func exists(_ path: String) async throws -> Bool {

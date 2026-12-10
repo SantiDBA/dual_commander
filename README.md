@@ -107,6 +107,12 @@ scripts/test_sshd.sh stop
 - `Model/PaneModel.swift`, `Model/AppModel.swift` — pane state and file operations
 - `Views/` — SwiftUI panes, function bar, SFTP connect sheet, `ViewerView` (F3 window), `EditorView` (F4 window, close guard)
 
+## Drag and drop
+
+- Drag rows to the other pane, or files from Finder onto a pane: they copy into the folder that pane shows (the same conflict sheet and progress as F5). Hold ⌘ when dropping to move instead.
+- Local rows drag as plain file URLs, so Finder, Mail and other apps accept them too.
+- Dropping onto the folder the items came from does nothing; a folder dropped into itself is refused.
+
 ## Known limitations
 
 - SFTP progress is sampled, so it advances in steps; a cancelled remote directory transfer removes the whole partially copied directory.
@@ -114,6 +120,7 @@ scripts/test_sshd.sh stop
 - Keyboard-interactive / 2FA auth is not supported (use keys or ssh-agent).
 - The GNU `stat -c` path used by the editor's change check has only been exercised in code review (the BSD `stat -f` path is tested).
 - The GNU `find` listing/size paths have only been exercised in code review, not against a live Linux host (the `perl` fallbacks are tested).
+- Remote rows cannot be dragged out to Finder yet (no file promises); drop them on a local pane instead.
 - UI is English-only (no localization yet).
 - macOS asks for folder-access permission (Desktop, Documents, Downloads…) the first time a pane opens them.
 

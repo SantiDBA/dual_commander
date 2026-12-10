@@ -451,23 +451,75 @@ final class AppModel {
         let src = activePane, dst = otherPane
         let items = src.selectedItems
         guard !items.isEmpty else { return }
-        let srcProv = src.provider, dstProv = dst.provider, dstDir = dst.path
+        if !startTransfer(items, from: src.provider, to: dst, move: move) && errorMessage == nil {
+            errorMessage = "Source and destination are the same folder."
+        }
+    }
 
+    /// Copies or moves `items` into the folder `dst` shows. Items already in that folder are
+    /// dropped (nothing to do); a folder copied into itself is refused. False: nothing started.
+    @discardableResult
+    private func startTransfer(_ items: [FileItem], from srcProv: any FileSystemProvider,
+                               to dst: PaneModel, move: Bool) -> Bool {
+        let dstProv = dst.provider, dstDir = dst.path
+        var items = items
         if srcProv.endpointID == dstProv.endpointID {
-            if src.path == dstDir {
-                errorMessage = "Source and destination are the same folder."
-                return
-            }
-            if let bad = items.first(where: { $0.isDirectory && (dstDir == $0.path || dstDir.hasPrefix($0.path + "/")) }) {
+            let local = !dstProv.isRemote
+            let key: (String) -> String = { local ? Self.resolved($0) : PathUtil.normalize($0) }
+            let target = key(dstDir)
+            items.removeAll { key(PathUtil.parent($0.path)) == target }
+            if let bad = items.first(where: { item in
+                let p = key(item.path)
+                return item.isDirectory && (target == p || target.hasPrefix(p + "/"))
+            }) {
                 errorMessage = "Cannot \(move ? "move" : "copy") “\(bad.name)” into itself."
-                return
+                return false
             }
         }
+        guard !items.isEmpty else { return false }
 
         run("Checking destination…") { [self] in
             let plan = try await planTransfer(items, to: dstProv, in: dstDir)
             try await performTransfer(plan, from: srcProv, to: dstProv, in: dstDir, move: move)
         }
+        return true
+    }
+
+    /// A local path with symlinks resolved (`/tmp` → `/private/tmp`); unchanged if missing.
+    nonisolated private static func resolved(_ path: String) -> String {
+        guard let rp = realpath(path, nil) else { return PathUtil.normalize(path) }
+        defer { free(rp) }
+        return PathUtil.normalize(String(cString: rp))
+    }
+
+    // MARK: Drag and drop (USE-10)
+
+    /// Files dropped from Finder, another app, or a local pane. Copies unless `move`.
+    @discardableResult
+    func dropLocalFiles(_ urls: [URL], on side: Side, move: Bool) -> Bool {
+        let items = urls.filter(\.isFileURL).compactMap { LocalProvider.item(atPath: $0.path) }
+        guard !items.isEmpty else { return false }
+        return startTransfer(items, from: LocalProvider(), to: pane(side), move: move)
+    }
+
+    /// Rows dragged from the other pane (remote ones; local rows arrive as file URLs).
+    @discardableResult
+    func dropFromPane(_ payloads: [PaneDragPayload], on side: Side, move: Bool) -> Bool {
+        guard let first = payloads.first, first.side != side else { return false }
+        let src = pane(first.side)
+        guard payloads.allSatisfy({ $0.side == first.side && $0.endpoint == src.provider.endpointID }) else {
+            return false   // the source pane switched endpoints since the drag began
+        }
+        let items = payloads.compactMap { p in src.items.first { $0.path == p.path && !$0.isParent } }
+        guard !items.isEmpty else { return false }
+        return startTransfer(items, from: src.provider, to: pane(side), move: move)
+    }
+
+    /// Everything one drop on `side` delivered.
+    func handleDrop(urls: [URL], payloads: [PaneDragPayload], on side: Side, move: Bool) {
+        active = side
+        if !payloads.isEmpty { dropFromPane(payloads, on: side, move: move) }
+        if !urls.isEmpty { dropLocalFiles(urls, on: side, move: move) }
     }
 
     // MARK: Conflicts

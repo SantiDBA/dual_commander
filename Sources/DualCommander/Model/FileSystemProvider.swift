@@ -1,0 +1,143 @@
+import Foundation
+
+/// A file system a pane can browse: the local disk or a remote host over SSH/SFTP.
+/// All paths are absolute POSIX paths on that file system.
+protocol FileSystemProvider: Sendable {
+    /// Two providers with the same endpointID see the same files, so copy/move
+    /// between them can be done natively (cp/mv) instead of a transfer.
+    var endpointID: String { get }
+    var title: String { get }
+    var isRemote: Bool { get }
+
+    func homeDirectory() async throws -> String
+    func list(_ path: String) async throws -> [FileItem]
+    func exists(_ path: String) async throws -> Bool
+    func makeDirectory(_ path: String) async throws
+    func rename(_ from: String, to: String) async throws
+    func copyWithin(_ from: String, to: String) async throws
+    /// `toTrash` is honored only where a Trash exists (local disk); remote deletes are permanent.
+    func delete(_ paths: [String], toTrash: Bool) async throws
+    func close() async
+}
+
+enum Transfer {
+    /// Bytes a transfer of `item` will move (regular files under it; symlinks count as 0).
+    static func size(of item: FileItem, in provider: any FileSystemProvider) async throws -> Int64 {
+        if item.isSymlink { return 0 }
+        if !item.isDirectory { return item.size }
+        if let ssh = provider as? SSHProvider { return try await ssh.treeSize(item.path) }
+        let path = item.path
+        return await Task.detached { LocalCopier.treeSize(path) }.value
+    }
+
+    /// Copies or moves one item (file or directory tree) from one provider to another,
+    /// reporting bytes through `progress`. `destination` must not exist. On cancellation
+    /// the partially written destination is removed and `CancellationError` is rethrown;
+    /// the source is never touched in that case.
+    static func run(item: FileItem, size: Int64, from src: any FileSystemProvider,
+                    to dst: any FileSystemProvider, destination: String, move: Bool,
+                    progress: TransferProgress) async throws {
+        do {
+            try await transfer(item: item, size: size, from: src, to: dst,
+                               destination: destination, move: move, progress: progress)
+        } catch {
+            if error is CancellationError || progress.isCancelled {
+                // Fresh task: the current one is cancelled and would abort the cleanup.
+                await Task { try? await dst.delete([destination], toTrash: false) }.value
+                throw CancellationError()
+            }
+            throw error
+        }
+        progress.finishItem(size: size)
+    }
+
+    private static func transfer(item: FileItem, size: Int64, from src: any FileSystemProvider,
+                                 to dst: any FileSystemProvider, destination: String, move: Bool,
+                                 progress: TransferProgress) async throws {
+        if src.endpointID == dst.endpointID {
+            switch src {
+            case is LocalProvider:
+                let from = item.path
+                try await blocking(progress) {
+                    if move { try LocalCopier.move(from, to: destination, progress: progress) }
+                    else { try LocalCopier.copy(from, to: destination, progress: progress) }
+                }
+            case let ssh as SSHProvider where !move:
+                try await polling(progress, interval: 1.0, sample: { try? await ssh.treeSize(destination) }) {
+                    try await ssh.copyWithin(item.path, to: destination)
+                }
+            default:
+                try await src.rename(item.path, to: destination)   // remote mv is a rename
+            }
+            return
+        }
+
+        switch (src, dst) {
+        case (let s as SSHProvider, is LocalProvider):
+            try await polling(progress, interval: 0.5, sample: { localSize(destination) }) {
+                try await s.download(item.path, to: destination)
+            }
+        case (is LocalProvider, let d as SSHProvider):
+            try await polling(progress, interval: 1.0, sample: { try? await d.treeSize(destination) }) {
+                try await d.upload(item.path, to: destination)
+            }
+        case (let s as SSHProvider, let d as SSHProvider):
+            // Different hosts: stage through a local temp directory. Each leg is half the bar.
+            let stage = FileManager.default.temporaryDirectory
+                .appendingPathComponent("DualCommander-stage-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: stage) }
+            let local = stage.appendingPathComponent(item.name).path
+            try await polling(progress, interval: 0.5, sample: { localSize(local) }, map: { $0 / 2 }) {
+                try await s.download(item.path, to: local)
+            }
+            try await polling(progress, interval: 1.0, sample: { try? await d.treeSize(destination) },
+                              map: { size / 2 + $0 / 2 }) {
+                try await d.upload(local, to: destination)
+            }
+        default:
+            throw AppError("Unsupported transfer between \(src.title) and \(dst.title)")
+        }
+
+        if move {
+            try await src.delete([item.path], toTrash: false)
+        }
+    }
+
+    private static func localSize(_ path: String) -> Int64? { LocalCopier.treeSize(path) }
+
+    /// Runs `op` while a background poller samples the destination size into `progress`.
+    private static func polling(_ progress: TransferProgress, interval: Double,
+                                sample: @escaping @Sendable () async -> Int64?,
+                                map: @escaping @Sendable (Int64) -> Int64 = { $0 },
+                                _ op: () async throws -> Void) async throws {
+        let poller = Task.detached {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                if Task.isCancelled { break }
+                if let v = await sample(), !Task.isCancelled { progress.setCurrent(map(v)) }
+            }
+        }
+        do {
+            try await op()
+        } catch {
+            poller.cancel(); _ = await poller.value
+            throw error
+        }
+        poller.cancel(); _ = await poller.value
+    }
+
+    /// Runs blocking file I/O off the cooperative pool; task cancellation cancels `progress`.
+    private static func blocking(_ progress: TransferProgress,
+                                 _ work: @escaping @Sendable () throws -> Void) async throws {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do { try work(); cont.resume() } catch { cont.resume(throwing: error) }
+                }
+            }
+        } onCancel: {
+            progress.cancel()
+        }
+    }
+}

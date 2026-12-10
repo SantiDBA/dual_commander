@@ -1,0 +1,102 @@
+import XCTest
+@testable import DualCommander
+
+/// Runs against the throwaway sshd from `scripts/test_sshd.sh` (skipped otherwise).
+/// The "remote" host is localhost, so remote paths can be checked with FileManager.
+final class SSHTransferIntegrationTests: XCTestCase {
+    var ssh: SSHProvider!
+    let local = LocalProvider()
+    var root: URL!
+
+    override func setUp() async throws {
+        guard let port = ProcessInfo.processInfo.environment["DCMD_TEST_SSH_PORT"].flatMap(Int.init) else {
+            throw XCTSkip("DCMD_TEST_SSH_PORT not set (run scripts/test_sshd.sh start)")
+        }
+        ssh = SSHProvider(SSHConnectionInfo(host: "127.0.0.1", user: NSUserName(), port: port))
+        try await ssh.connect()
+        root = URL(fileURLWithPath: "/tmp/dcmd-it-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("src/sub"), withIntermediateDirectories: true)
+    }
+
+    override func tearDown() async throws {
+        await ssh?.close()
+        if let root { try? FileManager.default.removeItem(at: root) }
+    }
+
+    private func write(_ rel: String, mib: Int) throws {
+        var d = Data(count: mib << 20)
+        d.withUnsafeMutableBytes { arc4random_buf($0.baseAddress!, mib << 20) }
+        try d.write(to: root.appendingPathComponent(rel))
+    }
+
+    private func dirItem(_ path: String) -> FileItem {
+        FileItem(name: (path as NSString).lastPathComponent, path: path, isDirectory: true)
+    }
+
+    func testRemoteTreeSize() async throws {
+        try write("src/a.bin", mib: 2)
+        try write("src/sub/b.bin", mib: 1)
+        let n = try await ssh.treeSize(root.appendingPathComponent("src").path)
+        XCTAssertEqual(n, 3 << 20)
+        let missing = try await ssh.treeSize(root.appendingPathComponent("nope").path)
+        XCTAssertEqual(missing, 0)
+    }
+
+    func testUploadAndDownloadReportAllBytes() async throws {
+        try write("src/a.bin", mib: 8)
+        try write("src/sub/b.bin", mib: 4)
+        let src = dirItem(root.appendingPathComponent("src").path)
+        let size = try await Transfer.size(of: src, in: local)
+        XCTAssertEqual(size, 12 << 20)
+
+        let up = TransferProgress(); up.setTotal(size); up.beginItem(name: "src", index: 0, count: 1)
+        let remote = root.appendingPathComponent("up").path
+        try await Transfer.run(item: src, size: size, from: local, to: ssh, destination: remote, move: false, progress: up)
+        XCTAssertEqual(up.snapshot().done, size)
+        XCTAssertEqual(FileManager.default.contents(atPath: remote + "/sub/b.bin"),
+                       FileManager.default.contents(atPath: src.path + "/sub/b.bin"))
+
+        let down = TransferProgress(); down.setTotal(size); down.beginItem(name: "up", index: 0, count: 1)
+        let back = root.appendingPathComponent("down").path
+        let rsize = try await Transfer.size(of: dirItem(remote), in: ssh)
+        XCTAssertEqual(rsize, size)
+        try await Transfer.run(item: dirItem(remote), size: rsize, from: ssh, to: local, destination: back, move: false, progress: down)
+        XCTAssertEqual(down.snapshot().done, size)
+        XCTAssertEqual(LocalCopier.treeSize(back), size)
+    }
+
+    func testCancelUploadRemovesPartialDestination() async throws {
+        try write("src/a.bin", mib: 512)
+        let item = FileItem(name: "a.bin", path: root.appendingPathComponent("src/a.bin").path, isDirectory: false, size: 512 << 20)
+        let dest = root.appendingPathComponent("partial.bin").path
+        let progress = TransferProgress(); progress.setTotal(item.size)
+        let task = Task { [ssh, local] in
+            try await Transfer.run(item: item, size: item.size, from: local, to: ssh!, destination: dest, move: true, progress: progress)
+        }
+        // Wait until data is flowing, then cancel.
+        let deadline = Date().addingTimeInterval(20)
+        while !FileManager.default.fileExists(atPath: dest) && Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        progress.cancel(); task.cancel()
+        do { try await task.value; XCTFail("expected cancellation") } catch is CancellationError {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dest), "partial upload not removed")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: item.path), "move source must survive a cancel")
+    }
+
+    func testCancelRemoteCopyKillsCp() async throws {
+        try write("src/a.bin", mib: 1024)
+        let src = FileItem(name: "a.bin", path: root.appendingPathComponent("src/a.bin").path, isDirectory: false, size: 1 << 30)
+        let dest = root.appendingPathComponent("copy.bin").path
+        let progress = TransferProgress(); progress.setTotal(src.size)
+        let task = Task { [ssh] in
+            try await Transfer.run(item: src, size: src.size, from: ssh!, to: ssh!, destination: dest, move: false, progress: progress)
+        }
+        let deadline = Date().addingTimeInterval(20)
+        while !FileManager.default.fileExists(atPath: dest) && Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+        task.cancel()
+        do { try await task.value; XCTFail("expected cancellation (copy finished too fast?)") } catch is CancellationError {}
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let pg = try await Shell.run("/usr/bin/pgrep", ["-f", "cp -Rp \(src.path)"])
+        XCTAssertNotEqual(pg.status, 0, "remote cp still running: \(pg.stdoutString)")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dest), "partial copy not removed")
+    }
+}

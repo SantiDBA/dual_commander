@@ -1,0 +1,34 @@
+#!/bin/bash
+# Builds DualCommander.app (release) into ./build and ad-hoc signs it.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+APP=build/DualCommander.app
+swift build -c release
+BIN="$(swift build -c release --show-bin-path)/DualCommander"
+
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$BIN" "$APP/Contents/MacOS/DualCommander"
+
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Dual Commander</string>
+  <key>CFBundleDisplayName</key><string>Dual Commander</string>
+  <key>CFBundleIdentifier</key><string>local.dualcommander</string>
+  <key>CFBundleExecutable</key><string>DualCommander</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+PLIST
+
+codesign --force --sign - "$APP" >/dev/null
+echo "Built $APP"

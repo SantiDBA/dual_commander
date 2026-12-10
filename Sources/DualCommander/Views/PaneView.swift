@@ -1,0 +1,187 @@
+import SwiftUI
+
+struct PaneView: View {
+    @Environment(AppModel.self) private var model
+    @Bindable var pane: PaneModel
+    var focus: FocusState<Side?>.Binding
+
+    private var isActive: Bool { model.active == pane.side }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            table
+            Divider()
+            footer
+        }
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(isActive ? Color.accentColor : .clear)
+                .frame(height: 2)
+        }
+    }
+
+    // MARK: Header
+
+    private var header: some View {
+        HStack(spacing: 6) {
+            sourceMenu
+            TextField("Path", text: $pane.pathField)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(.body, design: .monospaced))
+                .onSubmit { Task { await pane.goToTypedPath() } }
+            Button { Task { await pane.goUp() } } label: { Image(systemName: "arrow.up") }
+                .help("Parent folder (Backspace)")
+            Button { Task { await pane.reload() } } label: { Image(systemName: "arrow.clockwise") }
+                .help("Refresh (⌘R)")
+            Toggle(isOn: $pane.showHidden) { Image(systemName: pane.showHidden ? "eye" : "eye.slash") }
+                .toggleStyle(.button)
+                .help("Show hidden files (⌘⇧.)")
+        }
+        .buttonStyle(.borderless)
+        .padding(6)
+        .background(isActive ? Color.accentColor.opacity(0.08) : Color.clear)
+    }
+
+    private var sourceMenu: some View {
+        Menu {
+            Button("Local Disk") { model.switchToLocal(side: pane.side) }
+            if !pane.provider.isRemote {
+                Section("Go to") {
+                    ForEach(localPlaces, id: \.1) { place in
+                        Button(place.0) { Task { await pane.navigate(to: place.1) } }
+                    }
+                }
+            }
+            Divider()
+            Button("Connect SFTP…") { model.connectSide = pane.side }
+            if !model.sshHosts.isEmpty {
+                Section("~/.ssh/config") {
+                    ForEach(model.sshHosts, id: \.self) { host in
+                        Button(host) { model.quickConnect(side: pane.side, host: host) }
+                    }
+                }
+            }
+            if pane.provider.isRemote {
+                Divider()
+                Button("Disconnect") { model.switchToLocal(side: pane.side) }
+            }
+        } label: {
+            Label(pane.provider.title, systemImage: pane.provider.isRemote ? "network" : "internaldrive")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+    }
+
+    private var localPlaces: [(String, String)] {
+        let home = NSHomeDirectory()
+        var places = [("Home", home), ("Desktop", home + "/Desktop"), ("Documents", home + "/Documents"),
+                      ("Downloads", home + "/Downloads"), ("Applications", "/Applications"), ("/", "/")]
+        let vols = (try? FileManager.default.contentsOfDirectory(atPath: "/Volumes")) ?? []
+        places += vols.sorted().map { ("Volume: \($0)", "/Volumes/\($0)") }
+        return places
+    }
+
+    // MARK: Table
+
+    private var table: some View {
+        Table(pane.items, selection: $pane.selection, sortOrder: $pane.sortOrder) {
+            TableColumn("Name", value: \.name, comparator: .localizedStandard) { item in
+                HStack(spacing: 6) {
+                    Image(systemName: item.iconName)
+                        .foregroundStyle(item.isDirectory ? Color.accentColor : .secondary)
+                        .frame(width: 16)
+                    Text(item.name)
+                        .foregroundStyle(item.isHidden ? .secondary : .primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            .width(min: 160, ideal: 280)
+
+            TableColumn("Size", value: \.size) { item in
+                Text(item.isParent ? "" : item.isDirectory ? "<DIR>" :
+                        ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .width(min: 60, ideal: 80)
+
+            TableColumn("Modified", value: \.modified) { item in
+                Text(item.isParent || item.modified == .distantPast ? "" :
+                        item.modified.formatted(date: .numeric, time: .shortened))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            .width(min: 110, ideal: 140)
+
+            TableColumn("Perms", value: \.permissions) { item in
+                Text(item.permissions)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            .width(min: 70, ideal: 85)
+        }
+        .contextMenu(forSelectionType: FileItem.ID.self) { ids in
+            contextMenu(for: ids)
+        } primaryAction: { ids in
+            model.open(in: pane, ids: ids)
+        }
+        .focused(focus, equals: pane.side)
+        .onKeyPress(.tab) {
+            model.switchPane()
+            return .handled
+        }
+        .onKeyPress(keys: [.delete]) { press in
+            if press.modifiers.contains(.command) {
+                model.active = pane.side
+                model.requestDelete()
+            } else {
+                Task { await pane.goUp() }
+            }
+            return .handled
+        }
+        .overlay {
+            if pane.isLoading && pane.items.isEmpty { ProgressView() }
+        }
+    }
+
+    @ViewBuilder
+    private func contextMenu(for ids: Set<FileItem.ID>) -> some View {
+        let items = ids.compactMap { pane.item(withID: $0) }.filter { !$0.isParent }
+        if !items.isEmpty {
+            Button("Open") { model.open(in: pane, ids: ids) }.disabled(items.count != 1)
+            Divider()
+            Button("Copy to Other Pane (F5)") { model.active = pane.side; model.copySelection() }
+            Button("Move to Other Pane (F6)") { model.active = pane.side; model.moveSelection() }
+            Button("Rename… (F2)") { model.active = pane.side; model.requestRename() }.disabled(items.count != 1)
+            Divider()
+            if !pane.provider.isRemote, items.count == 1 {
+                Button("Reveal in Finder") { model.revealInFinder(items[0]) }
+            }
+            Button("Delete… (F8)", role: .destructive) { model.active = pane.side; model.requestDelete() }
+        }
+    }
+
+    // MARK: Footer
+
+    private var footer: some View {
+        HStack {
+            if let err = pane.loadError {
+                Label(err, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.red)
+                    .lineLimit(1)
+                    .help(err)
+            } else {
+                Text(pane.summary).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if pane.isLoading { ProgressView().controlSize(.small) }
+        }
+        .font(.caption)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+    }
+}

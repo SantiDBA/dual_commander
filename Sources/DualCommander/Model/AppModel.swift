@@ -1,0 +1,310 @@
+import AppKit
+import Foundation
+import Observation
+
+struct PendingTransfer {
+    let items: [FileItem]
+    let source: any FileSystemProvider
+    let destination: any FileSystemProvider
+    let destinationDir: String
+    let move: Bool
+    let conflicts: Set<String>
+}
+
+@MainActor @Observable
+final class AppModel {
+    let left = PaneModel(side: .left)
+    let right = PaneModel(side: .right)
+    var active: Side = .left
+
+    private(set) var busyMessage: String?
+    /// Live progress of the running copy/move (nil when no transfer is running).
+    private(set) var transfer: TransferSnapshot?
+    private var transferProgress: TransferProgress?
+    private var currentTask: Task<Void, Never>?
+    var errorMessage: String?
+    private(set) var sshHosts: [String] = []
+
+    // Prompts / dialogs
+    var connectSide: Side?
+    var showMkdir = false
+    var showRename = false
+    var promptText = ""
+    private var renameTarget: FileItem?
+    var showDeleteConfirm = false
+    private(set) var deleteCandidates: [FileItem] = []
+    var showOverwriteConfirm = false
+    private(set) var pendingTransfer: PendingTransfer?
+
+    var isBusy: Bool { busyMessage != nil }
+    var activePane: PaneModel { pane(active) }
+    var otherPane: PaneModel { pane(active.other) }
+    func pane(_ side: Side) -> PaneModel { side == .left ? left : right }
+
+    func start() async {
+        sshHosts = SSHConfigHosts.load()
+        async let a: Void = left.navigate(to: NSHomeDirectory())
+        async let b: Void = right.navigate(to: NSHomeDirectory())
+        _ = await (a, b)
+    }
+
+    func switchPane() { active = active.other }
+
+    /// Cancels the running operation (transfer, download, connect…).
+    func cancelCurrentOperation() {
+        guard let task = currentTask else { return }
+        busyMessage = "Cancelling…"
+        transferProgress?.cancel()
+        task.cancel()
+    }
+
+    /// Runs an operation with a busy indicator, reports errors, then refreshes both panes.
+    private func run(_ message: String, _ op: @escaping @MainActor () async throws -> Void) {
+        guard !isBusy else { return }
+        busyMessage = message
+        currentTask = Task {
+            do {
+                try await op()
+            } catch is CancellationError {
+                // User cancelled: nothing to report.
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            busyMessage = nil
+            transfer = nil
+            transferProgress = nil
+            currentTask = nil
+            async let a: Void = left.reload()
+            async let b: Void = right.reload()
+            _ = await (a, b)
+        }
+    }
+
+    // MARK: Connections
+
+    func connect(side: Side, info: SSHConnectionInfo) async throws {
+        let p = SSHProvider(info)
+        do {
+            try await p.connect()
+            let home = try await p.homeDirectory()
+            await pane(side).setProvider(p, home: home, initialPath: info.initialPath)
+            active = side
+        } catch {
+            await p.close()
+            throw error
+        }
+    }
+
+    func quickConnect(side: Side, host: String) {
+        run("Connecting to \(host)…") { [self] in
+            try await connect(side: side, info: SSHConnectionInfo(host: host))
+        }
+    }
+
+    func switchToLocal(side: Side) {
+        let pane = pane(side)
+        guard pane.provider.isRemote else { return }
+        Task { await pane.setProvider(LocalProvider(), home: NSHomeDirectory(), initialPath: nil) }
+    }
+
+    // MARK: Open
+
+    func open(in pane: PaneModel, ids: Set<FileItem.ID>) {
+        guard ids.count == 1, let id = ids.first, let item = pane.item(withID: id) else { return }
+        active = pane.side
+        if item.isParent {
+            Task { await pane.goUp() }
+        } else if item.isDirectory && !item.isPackage {
+            Task { await pane.navigate(to: item.path) }
+        } else if let ssh = pane.provider as? SSHProvider {
+            run("Downloading \(item.name)…") {
+                let dir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("DualCommander-open-\(UUID().uuidString)")
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let local = dir.appendingPathComponent(item.name)
+                try await ssh.download(item.path, to: local.path)
+                NSWorkspace.shared.open(local)
+            }
+        } else {
+            NSWorkspace.shared.open(URL(fileURLWithPath: item.path))
+        }
+    }
+
+    func revealInFinder(_ item: FileItem) {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])
+    }
+
+    // MARK: Copy / Move
+
+    func copySelection() { prepareTransfer(move: false) }
+    func moveSelection() { prepareTransfer(move: true) }
+
+    private func prepareTransfer(move: Bool) {
+        let src = activePane, dst = otherPane
+        let items = src.selectedItems
+        guard !items.isEmpty else { return }
+        let srcProv = src.provider, dstProv = dst.provider, dstDir = dst.path
+
+        if srcProv.endpointID == dstProv.endpointID {
+            if src.path == dstDir {
+                errorMessage = "Source and destination are the same folder."
+                return
+            }
+            if let bad = items.first(where: { $0.isDirectory && (dstDir == $0.path || dstDir.hasPrefix($0.path + "/")) }) {
+                errorMessage = "Cannot \(move ? "move" : "copy") “\(bad.name)” into itself."
+                return
+            }
+        }
+
+        run("Checking destination…") { [self] in
+            var conflicts = Set<String>()
+            for item in items where try await dstProv.exists(PathUtil.join(dstDir, item.name)) {
+                conflicts.insert(item.name)
+            }
+            let pt = PendingTransfer(items: items, source: srcProv, destination: dstProv,
+                                     destinationDir: dstDir, move: move, conflicts: conflicts)
+            if conflicts.isEmpty {
+                try await performTransfer(pt, replace: false)
+            } else {
+                pendingTransfer = pt
+                showOverwriteConfirm = true
+            }
+        }
+    }
+
+    enum ConflictChoice { case replace, skip }
+
+    func resolveConflicts(_ choice: ConflictChoice) {
+        guard let pt = pendingTransfer else { return }
+        pendingTransfer = nil
+        run(pt.move ? "Moving…" : "Copying…") { [self] in
+            try await performTransfer(pt, replace: choice == .replace)
+        }
+    }
+
+    func cancelPendingTransfer() { pendingTransfer = nil }
+
+    var conflictMessage: String {
+        guard let pt = pendingTransfer else { return "" }
+        let names = pt.conflicts.sorted().prefix(8).joined(separator: "\n")
+        let more = pt.conflicts.count > 8 ? "\n…and \(pt.conflicts.count - 8) more" : ""
+        return "These items already exist in \(pt.destinationDir):\n\n\(names)\(more)\n\nReplace removes the existing item first (local items go to the Trash)."
+    }
+
+    private func performTransfer(_ pt: PendingTransfer, replace: Bool) async throws {
+        let items = replace ? pt.items : pt.items.filter { !pt.conflicts.contains($0.name) }
+        guard !items.isEmpty else { return }
+        let verb = pt.move ? "Moving" : "Copying"
+
+        busyMessage = "Calculating size…"
+        var sizes: [Int64] = []
+        for item in items {
+            try Task.checkCancellation()
+            sizes.append(try await Transfer.size(of: item, in: pt.source))
+        }
+
+        let progress = TransferProgress()
+        progress.setTotal(sizes.reduce(0, +))
+        transferProgress = progress
+        transfer = progress.snapshot()
+        let ticker = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                self?.transfer = progress.snapshot()
+            }
+        }
+        defer { ticker.cancel() }
+
+        for (i, item) in items.enumerated() {
+            try Task.checkCancellation()
+            busyMessage = "\(verb) \(item.name) (\(i + 1)/\(items.count))"
+            progress.beginItem(name: item.name, index: i, count: items.count)
+            let dest = PathUtil.join(pt.destinationDir, item.name)
+            if replace && pt.conflicts.contains(item.name) {
+                try await pt.destination.delete([dest], toTrash: !pt.destination.isRemote)
+            }
+            try await Transfer.run(item: item, size: sizes[i], from: pt.source, to: pt.destination,
+                                   destination: dest, move: pt.move, progress: progress)
+        }
+        transfer = progress.snapshot()
+    }
+
+    // MARK: Delete
+
+    func requestDelete() {
+        let items = activePane.selectedItems
+        guard !items.isEmpty, !isBusy else { return }
+        deleteCandidates = items
+        showDeleteConfirm = true
+    }
+
+    var deleteTitle: String {
+        deleteCandidates.count == 1 ? "Delete “\(deleteCandidates[0].name)”?" : "Delete \(deleteCandidates.count) items?"
+    }
+
+    var deleteMessage: String {
+        let where_ = activePane.provider.isRemote
+            ? "This permanently deletes them on \(activePane.provider.title). It cannot be undone."
+            : "Move to Trash can be undone from the Trash; Delete Permanently cannot."
+        let names = deleteCandidates.prefix(8).map(\.name).joined(separator: "\n")
+        let more = deleteCandidates.count > 8 ? "\n…and \(deleteCandidates.count - 8) more" : ""
+        return "\(names)\(more)\n\n\(where_)"
+    }
+
+    func confirmDelete(toTrash: Bool) {
+        let items = deleteCandidates
+        let prov = activePane.provider
+        deleteCandidates = []
+        run("Deleting \(items.count) item(s)…") {
+            try await prov.delete(items.map(\.path), toTrash: toTrash && !prov.isRemote)
+        }
+    }
+
+    // MARK: New folder / Rename
+
+    func requestMkdir() {
+        guard !isBusy else { return }
+        promptText = ""
+        showMkdir = true
+    }
+
+    func confirmMkdir() {
+        let name = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard validName(name) else { return }
+        let pane = activePane
+        let path = PathUtil.join(pane.path, name)
+        run("Creating \(name)…") {
+            try await pane.provider.makeDirectory(path)
+            pane.selection = [path]
+        }
+    }
+
+    func requestRename() {
+        guard !isBusy, let item = activePane.selectedItems.first, activePane.selectedItems.count == 1 else { return }
+        renameTarget = item
+        promptText = item.name
+        showRename = true
+    }
+
+    func confirmRename() {
+        guard let item = renameTarget else { return }
+        renameTarget = nil
+        let name = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name != item.name, validName(name) else { return }
+        let pane = activePane
+        let dest = PathUtil.join(PathUtil.parent(item.path), name)
+        run("Renaming…") {
+            if try await pane.provider.exists(dest) { throw AppError("“\(name)” already exists.") }
+            try await pane.provider.rename(item.path, to: dest)
+            pane.selection = [dest]
+        }
+    }
+
+    private func validName(_ name: String) -> Bool {
+        if name.isEmpty || name == "." || name == ".." || name.contains("/") {
+            errorMessage = "“\(name)” is not a valid name."
+            return false
+        }
+        return true
+    }
+}

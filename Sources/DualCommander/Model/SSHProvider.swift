@@ -1,0 +1,403 @@
+import Foundation
+
+struct SSHConnectionInfo: Hashable, Sendable {
+    var host: String
+    var user: String?
+    var port: Int?
+    var password: String?
+    var initialPath: String?
+
+    var display: String {
+        var s = host
+        if let user, !user.isEmpty { s = "\(user)@\(s)" }
+        if let port { s += ":\(port)" }
+        return s
+    }
+}
+
+/// Remote file system over the system OpenSSH client (`/usr/bin/ssh` + `/usr/bin/sftp`).
+///
+/// One ControlMaster connection is kept per provider; every listing/command/transfer
+/// is multiplexed over it, so authentication happens once and the user's
+/// `~/.ssh/config`, keys and agent are honored. A password (if given) is fed to the
+/// master through SSH_ASKPASS and kept only in memory.
+actor SSHProvider: FileSystemProvider {
+    nonisolated let info: SSHConnectionInfo
+    nonisolated let endpointID: String
+    nonisolated let title: String
+    nonisolated let isRemote = true
+
+    private let controlPath: String
+    private let workDir: URL
+    private var master: Process?
+    private var connecting: Task<Void, Error>?
+
+    private static let ssh = "/usr/bin/ssh"
+    private static let sftp = "/usr/bin/sftp"
+
+    init(_ info: SSHConnectionInfo) {
+        self.info = info
+        self.endpointID = "ssh://\(info.user ?? "")@\(info.host):\(info.port ?? 22)"
+        self.title = info.display
+        // Unix socket paths are limited to ~104 bytes, so keep this short.
+        self.controlPath = "/tmp/dcmd-\(UUID().uuidString.prefix(8)).sock"
+        self.workDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DualCommander-ssh-\(UUID().uuidString)")
+    }
+
+    // MARK: Connection
+
+    private var baseOptions: [String] {
+        var o = ["-o", "ControlPath=\(controlPath)",
+                 "-o", "ServerAliveInterval=30",
+                 "-o", "ServerAliveCountMax=4",
+                 "-o", "ConnectTimeout=15",
+                 "-o", "StrictHostKeyChecking=accept-new"]
+        if let port = info.port { o += ["-o", "Port=\(port)"] }
+        if let user = info.user, !user.isEmpty { o += ["-o", "User=\(user)"] }
+        return o
+    }
+
+    /// Options for commands that ride the existing master connection.
+    private var muxOptions: [String] {
+        baseOptions + ["-o", "ControlMaster=no", "-o", "BatchMode=yes"]
+    }
+
+    func connect() async throws { try await ensureMaster() }
+
+    private func ensureMaster() async throws {
+        if let m = master, m.isRunning { return }
+        if let t = connecting { return try await t.value }
+        let t = Task { try await self.startMaster() }
+        connecting = t
+        defer { connecting = nil }
+        try await t.value
+    }
+
+    private func startMaster() async throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: workDir, withIntermediateDirectories: true,
+                               attributes: [.posixPermissions: 0o700])
+        try? fm.removeItem(atPath: controlPath)
+
+        var args = baseOptions + ["-o", "ControlMaster=yes", "-o", "ControlPersist=no", "-N"]
+        var env = ProcessInfo.processInfo.environment
+        if let pw = info.password, !pw.isEmpty {
+            let askpass = workDir.appendingPathComponent("askpass.sh")
+            try "#!/bin/sh\nprintf '%s\\n' \"$DCMD_SSH_PASS\"\n".write(to: askpass, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: askpass.path)
+            env["SSH_ASKPASS"] = askpass.path
+            env["SSH_ASKPASS_REQUIRE"] = "force"
+            env["DISPLAY"] = env["DISPLAY"] ?? ":0"
+            env["DCMD_SSH_PASS"] = pw
+            args += ["-o", "NumberOfPasswordPrompts=1"]
+        } else {
+            args += ["-o", "BatchMode=yes"]
+        }
+        args += ["--", info.host]
+
+        let log = workDir.appendingPathComponent("master.log")
+        fm.createFile(atPath: log.path, contents: nil)
+
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: Self.ssh)
+        p.arguments = args
+        p.environment = env
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = try FileHandle(forWritingTo: log)
+        try p.run()
+        master = p
+        SSHMasterRegistry.shared.add(p)
+
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline {
+            if !p.isRunning {
+                master = nil
+                SSHMasterRegistry.shared.remove(p)
+                let msg = ((try? String(contentsOf: log, encoding: .utf8)) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                throw AppError(msg.isEmpty
+                    ? "ssh to \(info.display) exited with status \(p.terminationStatus)"
+                    : "ssh to \(info.display) failed:\n\(msg)")
+            }
+            if fm.fileExists(atPath: controlPath) {
+                let r = try await Shell.run(Self.ssh, baseOptions + ["-O", "check", "--", info.host])
+                if r.status == 0 { return }
+            }
+            try await Task.sleep(nanoseconds: 200_000_000)
+        }
+        p.terminate()
+        master = nil
+        SSHMasterRegistry.shared.remove(p)
+        throw AppError("Timed out connecting to \(info.display)")
+    }
+
+    func close() async {
+        if let m = master {
+            if m.isRunning { m.terminate() }
+            SSHMasterRegistry.shared.remove(m)
+        }
+        master = nil
+        try? FileManager.default.removeItem(atPath: controlPath)
+        try? FileManager.default.removeItem(at: workDir)
+    }
+
+    // MARK: Command helpers
+
+    private func runRemote(_ command: String) async throws -> ProcessResult {
+        try await ensureMaster()
+        return try await Shell.run(Self.ssh, muxOptions + ["--", info.host, command])
+    }
+
+    @discardableResult
+    private func checked(_ command: String) async throws -> ProcessResult {
+        let r = try await runRemote(command)
+        guard r.status == 0 else {
+            throw AppError(r.stderr.isEmpty ? "Remote command failed (status \(r.status))" : r.stderrTrimmed)
+        }
+        return r
+    }
+
+    private func sftpBatch(_ commands: [String]) async throws {
+        try await ensureMaster()
+        let input = commands.joined(separator: "\n") + "\n"
+        let r = try await Shell.run(Self.sftp, muxOptions + ["-b", "-", "--", info.host],
+                                    input: Data(input.utf8))
+        guard r.status == 0 else {
+            throw AppError(r.stderr.isEmpty ? "sftp failed (status \(r.status))" : r.stderrTrimmed)
+        }
+    }
+
+    /// Single-quotes a string for the remote POSIX shell.
+    private func sq(_ s: String) -> String {
+        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// Double-quotes a path for an sftp batch command.
+    private func sftpQuote(_ s: String) -> String {
+        "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+
+    // MARK: FileSystemProvider
+
+    func homeDirectory() async throws -> String {
+        let r = try await checked("pwd")
+        let home = r.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
+        return home.hasPrefix("/") ? home : "/"
+    }
+
+    /// nil = not probed yet; false = remote `find` lacks -printf (BSD/macOS/busybox) → use perl.
+    private var gnuFind: Bool?
+
+    private static let findFormat = "'%y\\t%Y\\t%s\\t%T@\\t%M\\t%f\\0'"
+    private static let perlLister = """
+        perl -e 'opendir(my $d, ".") or die "$!\\n"; while (defined(my $n = readdir $d)) { next if $n eq "." or $n eq ".."; my @s = lstat($n) or next; my $t = -l _ ? "l" : -d _ ? "d" : "f"; my $T = $t eq "l" ? (-d $n ? "d" : "f") : $t; printf "%s\\t%s\\t%d\\t%d\\t#%o\\t%s\\0", $t, $T, $s[7], $s[9], $s[2] & 07777, $n; }'
+        """
+
+    func list(_ path: String) async throws -> [FileItem] {
+        // NUL-separated records so any file name (spaces, tabs, newlines) survives.
+        // Fields: type, symlink-target type, size, mtime epoch, perms, name.
+        var r: ProcessResult
+        if gnuFind != false {
+            r = try await runRemote("cd \(sq(path)) && find . -mindepth 1 -maxdepth 1 -printf \(Self.findFormat)")
+            if r.status != 0 && r.stdout.isEmpty && r.stderr.contains("printf") {
+                gnuFind = false
+                r = try await runRemote("cd \(sq(path)) && \(Self.perlLister)")
+            } else if r.status == 0 || !r.stdout.isEmpty {
+                gnuFind = true
+            }
+        } else {
+            r = try await runRemote("cd \(sq(path)) && \(Self.perlLister)")
+        }
+        if r.status != 0 && r.stdout.isEmpty {
+            throw AppError(r.stderr.isEmpty ? "Cannot list \(path)" : r.stderrTrimmed)
+        }
+        var items: [FileItem] = []
+        for record in r.stdout.split(separator: 0) {
+            let line = String(decoding: record, as: UTF8.self)
+            let f = line.split(separator: "\t", maxSplits: 5, omittingEmptySubsequences: false)
+            guard f.count == 6 else { continue }
+            let isLink = f[0] == "l"
+            let isDir = f[0] == "d" || (isLink && f[1] == "d")
+            let name = String(f[5])
+            var perms = String(f[4])
+            if perms.hasPrefix("#"), let mode = Int(perms.dropFirst(), radix: 8) {
+                perms = PathUtil.permissionString(mode: mode, isDirectory: f[0] == "d", isSymlink: isLink)
+            }
+            items.append(FileItem(
+                name: name, path: PathUtil.join(path, name), isDirectory: isDir, isSymlink: isLink,
+                size: Int64(f[2]) ?? 0,
+                modified: Date(timeIntervalSince1970: Double(f[3]) ?? 0),
+                permissions: perms))
+        }
+        return items
+    }
+
+    func exists(_ path: String) async throws -> Bool {
+        try await runRemote("test -e \(sq(path)) || test -L \(sq(path))").status == 0
+    }
+
+    func makeDirectory(_ path: String) async throws {
+        try await checked("mkdir \(sq(path))")
+    }
+
+    func rename(_ from: String, to: String) async throws {
+        try await checked("mv \(sq(from)) \(sq(to))")
+    }
+
+    /// Remote `cp -Rp`. Cancelling the task kills the remote `cp` (its PID is
+    /// written to a pidfile) instead of leaving it running on the server.
+    func copyWithin(_ from: String, to: String) async throws {
+        let pidfile = "/tmp/dcmd-\(UUID().uuidString.prefix(12)).pid"
+        let script = "echo $$ > \(sq(pidfile)); exec cp -Rp \(sq(from)) \(sq(to))"
+        do {
+            try await checked("sh -c \(sq(script))")
+            _ = try? await runRemote("rm -f \(sq(pidfile))")
+        } catch {
+            // Runs in a fresh task: the current one may be cancelled.
+            let cleanup = "test -f \(sq(pidfile)) && kill $(cat \(sq(pidfile))) 2>/dev/null; rm -f \(sq(pidfile))"
+            _ = await Task { try? await self.runRemote(cleanup) }.value
+            throw error
+        }
+    }
+
+    /// Sum of regular-file sizes under `path` (symlinks not followed); 0 if missing.
+    func treeSize(_ path: String) async throws -> Int64 {
+        let gnu = "find \(sq(path)) -type f -printf '%s\\n' 2>/dev/null | awk '{s+=$1} END {printf \"%.0f\\n\", s}'"
+        let perl = "perl -MFile::Find -e '$s=0; find({wanted => sub { $s += -s $_ if -f $_ && !-l $_ }, no_chdir => 1}, @ARGV) if -e $ARGV[0] || -l $ARGV[0]; print \"$s\\n\"' \(sq(path))"
+        var r: ProcessResult
+        if gnuFind == false {
+            r = try await runRemote(perl)
+        } else {
+            // `find -printf` failing on BSD prints nothing to awk, which prints 0 — probe first.
+            if gnuFind == nil {
+                let probe = try await runRemote("find / -maxdepth 0 -printf x")
+                gnuFind = probe.status == 0 && probe.stdoutString == "x"
+            }
+            r = try await runRemote(gnuFind == true ? gnu : perl)
+        }
+        guard r.status == 0, let n = Int64(r.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            throw AppError(r.stderr.isEmpty ? "Cannot size \(path)" : r.stderrTrimmed)
+        }
+        return n
+    }
+
+    func delete(_ paths: [String], toTrash: Bool) async throws {
+        guard !paths.isEmpty else { return }
+        for p in paths where PathUtil.normalize(p) == "/" || p.isEmpty {
+            throw AppError("Refusing to delete \(p.isEmpty ? "an empty path" : "/")")
+        }
+        try await checked("rm -rf " + paths.map(sq).joined(separator: " "))
+    }
+
+    // MARK: Transfers
+
+    func upload(_ localPath: String, to remotePath: String) async throws {
+        try await sftpBatch(["put -r -p \(sftpQuote(localPath)) \(sftpQuote(remotePath))"])
+    }
+
+    func download(_ remotePath: String, to localPath: String) async throws {
+        try await sftpBatch(["get -r -p \(sftpQuote(remotePath)) \(sftpQuote(localPath))"])
+    }
+}
+
+/// Tracks live ControlMaster processes so they can be killed when the app quits.
+final class SSHMasterRegistry: @unchecked Sendable {
+    static let shared = SSHMasterRegistry()
+    private let lock = NSLock()
+    private var processes: [ObjectIdentifier: Process] = [:]
+
+    func add(_ p: Process) { lock.lock(); processes[ObjectIdentifier(p)] = p; lock.unlock() }
+    func remove(_ p: Process) { lock.lock(); processes[ObjectIdentifier(p)] = nil; lock.unlock() }
+    func terminateAll() {
+        lock.lock(); let all = Array(processes.values); processes.removeAll(); lock.unlock()
+        for p in all where p.isRunning { p.terminate() }
+    }
+}
+
+/// Host aliases from ~/.ssh/config (wildcard patterns excluded).
+enum SSHConfigHosts {
+    static func load() -> [String] {
+        let path = (NSHomeDirectory() as NSString).appendingPathComponent(".ssh/config")
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return [] }
+        var hosts: [String] = []
+        for raw in text.components(separatedBy: .newlines) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "=" })
+            guard parts.count >= 2, parts[0].lowercased() == "host" else { continue }
+            for h in parts.dropFirst() where !h.contains("*") && !h.contains("?") && !h.hasPrefix("!") {
+                if !hosts.contains(String(h)) { hosts.append(String(h)) }
+            }
+        }
+        return hosts
+    }
+}
+
+// MARK: - Process runner
+
+struct ProcessResult: Sendable {
+    let status: Int32
+    let stdout: Data
+    let stderr: String
+    var stdoutString: String { String(decoding: stdout, as: UTF8.self) }
+    var stderrTrimmed: String { stderr.trimmingCharacters(in: .whitespacesAndNewlines) }
+}
+
+enum Shell {
+    private final class Box: @unchecked Sendable { var data = Data() }
+
+    /// Runs a process to completion. Cancelling the calling task terminates the
+    /// process and throws `CancellationError`.
+    static func run(_ executable: String, _ args: [String], input: Data? = nil) async throws -> ProcessResult {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: executable)
+        p.arguments = args
+        let result: ProcessResult = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let out = Pipe(), err = Pipe(), inp = Pipe()
+                    p.standardOutput = out
+                    p.standardError = err
+                    p.standardInput = input == nil ? FileHandle.nullDevice : inp
+                    do { try p.run() } catch { cont.resume(throwing: error); return }
+
+                    let errBox = Box()
+                    let group = DispatchGroup()
+                    group.enter()
+                    DispatchQueue.global().async {
+                        errBox.data = err.fileHandleForReading.readDataToEndOfFile()
+                        group.leave()
+                    }
+                    if let input {
+                        DispatchQueue.global().async {
+                            inp.fileHandleForWriting.write(input)
+                            try? inp.fileHandleForWriting.close()
+                        }
+                    }
+                    let outData = out.fileHandleForReading.readDataToEndOfFile()
+                    group.wait()
+                    p.waitUntilExit()
+                    cont.resume(returning: ProcessResult(status: p.terminationStatus, stdout: outData,
+                                                         stderr: String(decoding: errBox.data, as: UTF8.self)))
+                }
+            }
+        } onCancel: {
+            Self.terminate(p)
+        }
+        // Covers a cancel that raced with process launch.
+        if Task.isCancelled { throw CancellationError() }
+        return result
+    }
+
+    private static func terminate(_ p: Process) {
+        // The process may not be launched yet; retry briefly until it is, then SIGTERM.
+        DispatchQueue.global().async {
+            for _ in 0..<50 {
+                if p.isRunning { p.terminate(); return }
+                if p.processIdentifier != 0 { return }   // already exited
+                usleep(20_000)
+            }
+        }
+    }
+}

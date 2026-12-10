@@ -1,0 +1,120 @@
+import SwiftUI
+
+struct ContentView: View {
+    @Environment(AppModel.self) private var model
+    @FocusState private var focus: Side?
+
+    var body: some View {
+        @Bindable var model = model
+        VStack(spacing: 0) {
+            HSplitView {
+                PaneView(pane: model.left, focus: $focus)
+                    .frame(minWidth: 380)
+                PaneView(pane: model.right, focus: $focus)
+                    .frame(minWidth: 380)
+            }
+            Divider()
+            FunctionBar()
+        }
+        .frame(minWidth: 820, minHeight: 480)
+        .onChange(of: focus) { _, new in if let new { model.active = new } }
+        .onChange(of: model.active) { _, new in if focus != new { focus = new } }
+        .task {
+            await model.start()
+            focus = .left
+        }
+        .sheet(item: $model.connectSide) { side in
+            ConnectSheet(side: side)
+        }
+        .alert("New Folder", isPresented: $model.showMkdir) {
+            TextField("Folder name", text: $model.promptText)
+            Button("Create") { model.confirmMkdir() }.keyboardShortcut(.defaultAction)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Create in \(model.activePane.path)")
+        }
+        .alert("Rename", isPresented: $model.showRename) {
+            TextField("New name", text: $model.promptText)
+            Button("Rename") { model.confirmRename() }.keyboardShortcut(.defaultAction)
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert(model.deleteTitle, isPresented: $model.showDeleteConfirm) {
+            if model.activePane.provider.isRemote {
+                Button("Delete Permanently", role: .destructive) { model.confirmDelete(toTrash: false) }
+            } else {
+                Button("Move to Trash", role: .destructive) { model.confirmDelete(toTrash: true) }
+                Button("Delete Permanently", role: .destructive) { model.confirmDelete(toTrash: false) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(model.deleteMessage)
+        }
+        .alert("Items already exist", isPresented: $model.showOverwriteConfirm) {
+            Button("Replace", role: .destructive) { model.resolveConflicts(.replace) }
+            Button("Skip Existing") { model.resolveConflicts(.skip) }
+            Button("Cancel", role: .cancel) { model.cancelPendingTransfer() }
+        } message: {
+            Text(model.conflictMessage)
+        }
+        .alert("Error", isPresented: Binding(
+            get: { model.errorMessage != nil },
+            set: { if !$0 { model.errorMessage = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.errorMessage ?? "")
+        }
+    }
+}
+
+/// Norton Commander–style bottom bar.
+struct FunctionBar: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Group {
+                key("F2", "Rename") { model.requestRename() }
+                key("F5", "Copy") { model.copySelection() }
+                key("F6", "Move") { model.moveSelection() }
+                key("F7", "New Folder") { model.requestMkdir() }
+                key("F8", "Delete") { model.requestDelete() }
+            }
+            .disabled(model.isBusy)
+            Spacer()
+            if let t = model.transfer {
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(model.busyMessage ?? t.name).font(.caption).lineLimit(1).truncationMode(.middle)
+                    Text(t.detailText).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                ProgressView(value: t.fraction).frame(width: 160)
+                cancelButton
+            } else if let msg = model.busyMessage {
+                ProgressView().controlSize(.small)
+                Text(msg).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                cancelButton
+            } else {
+                Text("Tab switch pane · ⏎ open · ⌫ up · ⌘⌫ delete")
+                    .font(.caption).foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+    }
+
+    private var cancelButton: some View {
+        Button("Cancel") { model.cancelCurrentOperation() }
+            .controlSize(.small)
+            .keyboardShortcut(.cancelAction)
+            .help("Cancel (Esc)")
+    }
+
+    private func key(_ k: String, _ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Text(k).font(.caption.monospaced().bold()).foregroundStyle(.secondary)
+                Text(title)
+            }
+        }
+        .controlSize(.small)
+    }
+}

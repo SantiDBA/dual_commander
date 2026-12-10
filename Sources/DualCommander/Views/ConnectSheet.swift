@@ -1,0 +1,85 @@
+import SwiftUI
+
+struct ConnectSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let side: Side
+
+    @State private var host = ""
+    @State private var user = ""
+    @State private var port = ""
+    @State private var password = ""
+    @State private var path = ""
+    @State private var error: String?
+    @State private var connecting = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Connect \(side == .left ? "left" : "right") pane via SFTP")
+                .font(.headline)
+
+            Form {
+                HStack {
+                    TextField("Host", text: $host, prompt: Text("hostname or ~/.ssh/config alias"))
+                    if !model.sshHosts.isEmpty {
+                        Menu("Hosts") {
+                            ForEach(model.sshHosts, id: \.self) { h in Button(h) { host = h } }
+                        }
+                        .fixedSize()
+                    }
+                }
+                TextField("User", text: $user, prompt: Text("default from ssh config"))
+                TextField("Port", text: $port, prompt: Text("22"))
+                SecureField("Password", text: $password, prompt: Text("empty = SSH keys / agent"))
+                TextField("Start path", text: $path, prompt: Text("home directory"))
+            }
+
+            if let error {
+                ScrollView {
+                    Text(error)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 90)
+            }
+
+            HStack {
+                if connecting { ProgressView().controlSize(.small); Text("Connecting…").foregroundStyle(.secondary) }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Connect") { connect() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(host.trimmingCharacters(in: .whitespaces).isEmpty || connecting)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+    }
+
+    private func connect() {
+        let trimmed = { (s: String) -> String? in
+            let t = s.trimmingCharacters(in: .whitespaces)
+            return t.isEmpty ? nil : t
+        }
+        guard let h = trimmed(host) else { return }
+        if let p = trimmed(port), Int(p) == nil {
+            error = "Port must be a number."
+            return
+        }
+        let info = SSHConnectionInfo(host: h, user: trimmed(user), port: trimmed(port).flatMap(Int.init),
+                                     password: password.isEmpty ? nil : password, initialPath: trimmed(path))
+        connecting = true
+        error = nil
+        Task {
+            do {
+                try await model.connect(side: side, info: info)
+                dismiss()
+            } catch {
+                self.error = error.localizedDescription
+            }
+            connecting = false
+        }
+    }
+}

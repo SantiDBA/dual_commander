@@ -12,6 +12,9 @@ struct ConnectSheet: View {
     @State private var path = ""
     @State private var error: String?
     @State private var connecting = false
+    @State private var saveIt = false
+    @State private var name = ""
+    @State private var rememberPassword = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -32,6 +35,12 @@ struct ConnectSheet: View {
                 TextField("Port", text: $port, prompt: Text("22"))
                 SecureField("Password", text: $password, prompt: Text("empty = SSH keys / agent"))
                 TextField("Start path", text: $path, prompt: Text("home directory"))
+                Toggle("Save connection", isOn: $saveIt)
+                if saveIt {
+                    TextField("Name", text: $name, prompt: Text(host.isEmpty ? "shown in the pane menu" : host))
+                    Toggle("Remember password in Keychain", isOn: $rememberPassword)
+                        .disabled(password.isEmpty)
+                }
             }
 
             if let error {
@@ -75,6 +84,11 @@ struct ConnectSheet: View {
         Task {
             do {
                 try await model.connect(side: side, info: info)
+                // Saved only once it worked, so typos never end up in the menu.
+                if saveIt {
+                    model.saveConnection(name: name.trimmingCharacters(in: .whitespaces), info: info,
+                                         rememberPassword: rememberPassword && !password.isEmpty)
+                }
                 dismiss()
             } catch {
                 self.error = error.localizedDescription

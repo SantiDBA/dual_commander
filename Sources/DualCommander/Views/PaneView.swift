@@ -54,8 +54,16 @@ struct PaneView: View {
                     }
                 }
             }
+            bookmarkItems
             Divider()
             Button("Connect SFTP…") { model.connectSide = pane.side }
+            if !model.saved.connections.isEmpty {
+                Section("Saved connections") {
+                    ForEach(model.saved.connections) { c in
+                        Button(c.name) { model.connectSaved(side: pane.side, c) }
+                    }
+                }
+            }
             if !model.sshHosts.isEmpty {
                 Section("~/.ssh/config") {
                     ForEach(model.sshHosts, id: \.self) { host in
@@ -67,11 +75,45 @@ struct PaneView: View {
                 Divider()
                 Button("Disconnect") { model.switchToLocal(side: pane.side) }
             }
+            removeMenu
         } label: {
             Label(pane.provider.title, systemImage: pane.provider.isRemote ? "network" : "internaldrive")
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
+    }
+
+    @ViewBuilder private var bookmarkItems: some View {
+        let marks = model.bookmarks(for: pane)
+        Section("Bookmarks") {
+            ForEach(marks) { b in
+                Button(b.name) { Task { await pane.navigate(to: b.path) } }
+            }
+            Button("Bookmark This Folder") { model.active = pane.side; model.addBookmark() }
+                .disabled(marks.contains { $0.path == PathUtil.normalize(pane.path) })
+        }
+    }
+
+    @ViewBuilder private var removeMenu: some View {
+        let marks = model.bookmarks(for: pane)
+        if !marks.isEmpty || !model.saved.connections.isEmpty {
+            Divider()
+            Menu("Remove") {
+                if !marks.isEmpty {
+                    Section("Bookmarks") {
+                        ForEach(marks) { b in Button("\(b.name) — \(b.path)") { model.removeBookmark(b) } }
+                    }
+                }
+                if !model.saved.connections.isEmpty {
+                    Section("Saved connections") {
+                        ForEach(model.saved.connections) { c in
+                            Button(c.name == c.info(password: nil).display ? c.name
+                                   : "\(c.name) — \(c.info(password: nil).display)") { model.removeConnection(c) }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private var localPlaces: [(String, String)] {

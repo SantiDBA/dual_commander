@@ -45,8 +45,19 @@ final class AppModel {
     var otherPane: PaneModel { pane(active.other) }
     func pane(_ side: Side) -> PaneModel { side == .left ? left : right }
 
+    /// Saved SFTP connections and folder bookmarks (passwords live in the Keychain).
+    private(set) var saved = SavedState()
+    private let store: ConnectionStore
+    private let keychain: KeychainStore
+
+    init(store: ConnectionStore = ConnectionStore(), keychain: KeychainStore = KeychainStore()) {
+        self.store = store
+        self.keychain = keychain
+    }
+
     func start() async {
         sshHosts = SSHConfigHosts.load()
+        saved = store.load()
         async let a: Void = left.navigate(to: NSHomeDirectory())
         async let b: Void = right.navigate(to: NSHomeDirectory())
         _ = await (a, b)
@@ -102,6 +113,59 @@ final class AppModel {
     func quickConnect(side: Side, host: String) {
         run("Connecting to \(host)…") { [self] in
             try await connect(side: side, info: SSHConnectionInfo(host: host))
+        }
+    }
+
+    // MARK: Saved connections and bookmarks
+
+    /// Saves (or updates) a connection after it connected. The password is kept only in the
+    /// Keychain, and only when `rememberPassword` is on; otherwise any stored one is removed.
+    func saveConnection(name: String, info: SSHConnectionInfo, rememberPassword: Bool) {
+        let password = rememberPassword ? info.password.flatMap { $0.isEmpty ? nil : $0 } : nil
+        let c = saved.addConnection(SavedConnection(
+            name: name.isEmpty ? info.display : name, host: info.host, user: info.user, port: info.port,
+            initialPath: info.initialPath, hasPassword: password != nil))
+        do {
+            if let password { try keychain.setPassword(password, account: c.id.uuidString) }
+            else { keychain.delete(account: c.id.uuidString) }
+        } catch {
+            saved.addConnection({ var x = c; x.hasPassword = false; return x }())
+            errorMessage = error.localizedDescription
+        }
+        persist()
+    }
+
+    func connectSaved(side: Side, _ c: SavedConnection) {
+        let password = c.hasPassword ? keychain.password(account: c.id.uuidString) : nil
+        run("Connecting to \(c.name)…") { [self] in
+            try await connect(side: side, info: c.info(password: password))
+        }
+    }
+
+    func removeConnection(_ c: SavedConnection) {
+        keychain.delete(account: c.id.uuidString)
+        saved.removeConnection(c.id)
+        persist()
+    }
+
+    func bookmarks(for pane: PaneModel) -> [Bookmark] { saved.bookmarks(for: pane.provider.endpointID) }
+
+    /// Bookmarks the folder shown in the active pane (⌘D).
+    func addBookmark() {
+        let pane = activePane
+        let name = pane.path == "/" ? "/" : (pane.path as NSString).lastPathComponent
+        saved.addBookmark(name: name, path: pane.path, endpoint: pane.provider.endpointID)
+        persist()
+    }
+
+    func removeBookmark(_ b: Bookmark) {
+        saved.removeBookmark(b.id)
+        persist()
+    }
+
+    private func persist() {
+        do { try store.save(saved) } catch {
+            errorMessage = "Could not save connections: \(error.localizedDescription)"
         }
     }
 

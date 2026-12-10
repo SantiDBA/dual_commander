@@ -101,6 +101,8 @@ struct CommanderCommands: Commands {
             Divider()
             Button("Connect SFTP…") { model.connectSide = model.active }
                 .keyboardShortcut("k", modifiers: .command)
+            Button("Bookmark This Folder") { model.addBookmark() }
+                .keyboardShortcut("d", modifiers: .command)
         }
     }
 }

@@ -50,15 +50,15 @@ The review found:
 ## Tasks
 | ID | Task | Acceptance criteria | Status |
 |----|------|---------------------|--------|
-| SEC-1 | Quarantine downloads | unit: mark sets xattr on file + nested items; integration: SFTP download is quarantined | todo |
-| SEC-2 | Confirm risky remote open | unit: classifier (extensions, exec bit, folders/packages); manual: alert, Cancel default | todo |
-| SEC-3 | Control chars in names | unit: validName + sftp quoting reject `\n`/`\r`/`\0`/DEL; integration: transfer of such a name fails with a clear error and runs nothing | todo |
+| SEC-1 | Quarantine downloads | unit: mark sets xattr on file + nested items; integration: SFTP download is quarantined | done (0bd89e2) |
+| SEC-2 | Confirm risky remote open | unit: classifier (extensions, exec bit, folders/packages); manual: alert, Cancel default | done (0bd89e2); manual alert check pending |
+| SEC-3 | Control chars in names | unit: validName + sftp quoting reject `\n`/`\r`/`\0`/DEL; integration: transfer of such a name fails with a clear error and runs nothing | done (0bd89e2) |
 | SEC-4 | Password via one-shot FIFO | unit: first reader gets secret, second fails, finish() without reader returns and unlinks | todo |
 | SEC-5 | Host-key fingerprint prompt | integration: unknown → handler gets fingerprint == `ssh-keygen -lf` of host key; reject → error, file unchanged; accept → saved, 2nd connect no prompt; changed key → "changed" error | todo |
 | SEC-6 | Per-user ControlPath; safe pidfile | integration: socket dir 0700 under $TMPDIR, path < 104 B; existing copy-cancel tests pass | todo |
-| SEC-7 | Protected delete paths | unit: /, /etc, home, /Users, `..` refused; normal paths allowed; both providers enforce | todo |
-| SEC-8 | Temp copy cleanup | unit: stale (>24h) removed, fresh kept, instance dirs removed on quit | todo |
-| SEC-9 | Store permissions | unit: file 0600, dir 0700 | todo |
+| SEC-7 | Protected delete paths | unit: /, /etc, home, /Users, `..` refused; normal paths allowed; both providers enforce | done (0bd89e2) |
+| SEC-8 | Temp copy cleanup | unit: stale (>24h) removed, fresh kept, instance dirs removed on quit | done (0bd89e2) |
+| SEC-9 | Store permissions | unit: file 0600, dir 0700 | done (0bd89e2) |
 | SEC-10 | Hardened-runtime signing | `codesign -dv` shows `flags=0x10000(runtime)`; app launches and connects | todo |
 | PERF-1 | Navigation generation token | unit: slow earlier listing never overwrites a newer one; provider switch drops old results | todo |
 | PERF-2 | Batched remote exists/size | one remote command for N items (integration) | todo |
@@ -107,7 +107,13 @@ The review found:
 - Review evidence (2026-12-10, test sshd):
   - sftp batch with a `\n!touch` name aborted with "Unterminated quoted argument", rc=1, nothing executed.
   - A `.command` fetched with `get -p` came back `-rwxr-xr-x` with no extended attributes.
-- Next step: slice 1.
+- Slice 1 (0bd89e2), 2026-12-10:
+  - RED: build failed on the missing `Quarantine`, `OpenSafety`, `TempFiles`, `hasControlCharacters` and `isProtectedFromDelete` APIs.
+  - GREEN: `swift test` with the test sshd ran 73 tests, 0 failures, in about 6.7 s.
+  - Integration checks: a downloaded tree is quarantined at every level; a `x\n!touch dcmd-pwned-*` name is refused and creates no marker; remote delete refuses home, `/tmp`, `/` and `..` paths.
+  - Pending: manual check of the SEC-2 alert.
+- Next step: slice 2 (SEC-4, SEC-5, SEC-6, SEC-10).
 
 ## Log
 - 2026-12-10: doc created from the product review.
+- 2026-12-10: slice 1 done (SEC-1, 2, 3, 7, 8, 9) in 0bd89e2.

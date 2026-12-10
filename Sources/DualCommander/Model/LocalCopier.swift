@@ -23,6 +23,7 @@ enum LocalCopier {
     private final class Context {
         let progress: TransferProgress
         var base: Int64 = 0   // bytes of files already finished in this copy
+        var failure: (path: String, errno: Int32)?   // first error inside the tree
         init(_ p: TransferProgress) { progress = p }
     }
 
@@ -30,6 +31,11 @@ enum LocalCopier {
         guard let ctx else { return COPYFILE_CONTINUE }
         let c = Unmanaged<Context>.fromOpaque(ctx).takeUnretainedValue()
         if c.progress.isCancelled { return COPYFILE_QUIT }
+        // Without this, copyfile skips an unreadable entry and still reports success.
+        if stage == COPYFILE_ERR {
+            c.failure = (src.map { String(cString: $0) } ?? "", errno)
+            return COPYFILE_QUIT
+        }
         if what == COPYFILE_COPY_DATA && stage == COPYFILE_PROGRESS {
             var copied: off_t = 0
             copyfile_state_get(state, UInt32(COPYFILE_STATE_COPIED), &copied)
@@ -57,10 +63,19 @@ enum LocalCopier {
 
         var flags = copyfile_flags_t(COPYFILE_ALL | COPYFILE_RECURSIVE | COPYFILE_NOFOLLOW | COPYFILE_EXCL)
         if clone { flags |= copyfile_flags_t(COPYFILE_CLONE) }
+        var st = stat()
+        let existed = lstat(dst, &st) == 0
         let rc = copyfile(src, dst, state, flags)
-        if rc != 0 {
+        if rc != 0 || ctx.failure != nil {
             let err = errno
-            if progress.isCancelled || err == ECANCELED { throw CancellationError() }
+            if progress.isCancelled { throw CancellationError() }
+            // Only what this copy created is removed (EXCL refuses an existing dst).
+            if !existed { try? FileManager.default.removeItem(atPath: dst) }
+            if let f = ctx.failure {
+                let inner = f.path.hasPrefix(src + "/") ? " (\(String(f.path.dropFirst(src.count + 1))))" : ""
+                throw AppError("Copy of \((src as NSString).lastPathComponent)\(inner) failed: \(String(cString: strerror(f.errno)))")
+            }
+            if err == ECANCELED { throw CancellationError() }
             throw AppError("Copy of \((src as NSString).lastPathComponent) failed: \(String(cString: strerror(err)))")
         }
         if progress.isCancelled { throw CancellationError() }

@@ -31,11 +31,11 @@ Glancing at logs/configs on servers and making a quick edit is the core reason t
 |----|------|---------------------|--------|
 | VE-1 | Text/binary classification + decoding | unit tests: UTF-8, UTF-16 BOM, Latin-1 fallback, NUL → binary, empty file = text | done (`66744e9`) |
 | VE-2 | Hex dump | unit test: offset/hex/ASCII columns for a known 20-byte input | done (`66744e9`) |
-| VE-3 | Save round-trip keeps encoding | unit test: Latin-1 file edited and saved stays Latin-1 bytes | todo |
-| VE-4 | `stat` on both providers + remote-changed check | unit test (local) + integration (temp sshd) | partial: `readPrefix` both providers done (`d1cc29e`); `stat` + remote-changed check pending (editor) |
+| VE-3 | Save round-trip keeps encoding | unit test: Latin-1 file edited and saved stays Latin-1 bytes | done (`27ea6e0`) |
+| VE-4 | `stat` on both providers + remote-changed check | unit test (local) + integration (temp sshd) | done: `readPrefix` (`d1cc29e`), `fileStamp` + in-place `writeFile` (`c6b897a`), changed-on-disk check (`2c348f6`) |
 | VE-5 | Viewer window (F3) | manual: local + remote text file opens, ⌘F find works, binary shows hex | done (`d1cc29e`); remote covered by integration test, not by hand |
-| VE-6 | Editor window (F4) with save + dirty prompt | manual + integration: remote edit saved, remote perms unchanged | todo |
-| VE-7 | README update | keys table + behaviour documented | partial: viewer documented; editor pending |
+| VE-6 | Editor window (F4) with save + dirty prompt | manual + integration: remote edit saved, remote perms unchanged | done (`2c348f6`, `4b8af61`); remote save covered by integration test, not by hand |
+| VE-7 | README update | keys table + behaviour documented | done (`f641ab7`, `ccd520b`) |
 
 ## TDD
 - Mode: on for VE-1…VE-4; manual for VE-5/VE-6 windows.
@@ -58,8 +58,22 @@ Glancing at logs/configs on servers and making a quick edit is the core reason t
 - Suite: `eval "$(scripts/test_sshd.sh start)"; swift test` → 32/32 pass in ~5.9 s (~9.7 s wall incl. build); no stray sshd.
 - Design deviation: the viewer reads its prefix directly (`readPrefix`) and uses `WindowGroup(id: "viewer")` + `AppModel.viewers`; `OpenedFile` / `id: "file"` remain the plan for the F4 editor.
 - Not verified by hand: viewing a remote file in the UI (covered only by the integration test).
-- Next step: VE-3 (save round-trip keeps encoding), then VE-4 `stat`, VE-6 editor, VE-7 editor docs.
+- VE-3: TextFormat decode/encode tests (Latin-1 stays Latin-1, UTF-8 BOM kept, UTF-16 LE/BE byte order kept, unencodable Latin-1 → nil); written test-first, GREEN — commit `27ea6e0`. Exact RED messages for VE-3/VE-4/VE-6 were not recorded.
+- VE-4: `fileStamp` (local via FileManager; remote `stat -L -c` with BSD `stat -f` fallback) and in-place `writeFile` (local: atomic write of the symlink target, mode restored; remote: `mktemp` + byte-count check + `cat >` over the target, so inode/mode/owner/symlinks are kept) — commit `c6b897a`. Integration tests use the temp sshd on macOS, so only the BSD `stat -f` path is exercised; GNU `stat -c` is untested.
+- VE-6 model: `EditorDocument` (7 tests: load, binary / over-8 MiB refused, save keeps encoding, changed-on-disk detected, overwrite, unencodable Latin-1 error) — commit `2c348f6`.
+- VE-6 UI by hand in the built app (window captures only, Latin-1 file, mode 0640):
+  - F4 opens the editor showing "ISO Latin-1"; typed `"q" -- x` stays straight quotes and a double hyphen
+  - "Edited" label and close-button dot appear; ⌘S saves with byte `e9` intact and mode `-rw-r-----` kept; Save disables afterwards; the pane refreshes to the new size
+  - external append, then ⌘S → "changed on disk" alert; Cancel (the default) leaves the file untouched, Overwrite replaces it
+  - close button → Save / Cancel / Don't Save; Save saves and then closes
+  - ⌘Q with unsaved changes → "“latin.txt” has unsaved changes." with Cancel / Quit Anyway
+- Fixes found while testing: the conflict alert first defaulted to Overwrite (Return would overwrite) → reordered to Cancel-first; windows restored after a relaunch showed "This file is no longer open" → viewer and editor windows without a document now dismiss themselves.
+- Suite: 52/52 pass in ~5.85 s (~16 s wall incl. build), 0 skipped, with the temp sshd.
+- Design deviations: the editor uses `EditorDocument` + `WindowGroup(id: "editor")` + `AppModel.editors` instead of `OpenedFile` / `id: "file"`; it reads the file directly (no local working copy); remote save is a `cat >` script over the mux connection instead of `sftp put`.
+- Not verified by hand: editing a remote file in the UI (covered by integration tests); typing non-ASCII (osascript cannot type it).
+- Next step: saved connections (SC-1…SC-6, `odd/tasks/saved-connections.md`).
 
 ## Log
 - 2026-12-10: doc created.
 - 2026-12-10: VE-1/VE-2 (`66744e9`); viewer F3 VE-5 + readPrefix (`d1cc29e`). FIFO hang found during review and fixed with tests.
+- 2026-12-10: F4 editor — VE-3 (`27ea6e0`), VE-4 (`c6b897a`), VE-6 (`2c348f6`, `4b8af61`), VE-7 (`ccd520b`). All tasks done.

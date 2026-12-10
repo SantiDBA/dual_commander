@@ -56,6 +56,10 @@ The review found:
   - It is saved on every change once `start()` has restored, and again on quit.
   - Only endpoints that reconnect without typing are reopened (`RestorePlan`): saved connections and `~/.ssh/config` hosts, in the background and without stealing focus. Ad-hoc connections and missing folders fall back to the local home.
   - Any launch argument turns the session off (no load, no save).
+- **USE-9 auto-refresh (ef058ac):** `DirectoryWatcher` runs one FSEvents stream per local pane on the shown folder (symlinks resolved, `WatchRoot`, 0.3 s latency). Only events for that folder, a rescan or a root change trigger a reload, so subfolder churn costs nothing.
+  - `refreshIfIdle` never starts while a navigation is loading (it would win the generation race and keep the old folder). Events during its own reload set a pending flag for one more reload.
+  - Remote folders cannot be watched; both remote panes are re-listed on `didBecomeActive`.
+  - Off by default in `PaneModel` so model tests stay deterministic; `AppModel.start()` turns it on.
 - **SEC-10 signing:** `build_app.sh` signs with the hardened runtime (`--options runtime`). It uses ad-hoc signing by default, or `SIGN_IDENTITY` when set, so a stable identity keeps Keychain ACLs across rebuilds.
 
 ## Tasks
@@ -86,7 +90,7 @@ The review found:
 | USE-6 | Back/forward history | ⌘[ / ⌘] per pane | done (45290b5) |
 | USE-7 | Breadcrumb path bar | clickable components | done (d095b86) |
 | USE-8 | Restore session | panes reopen at last path/connection, sort kept | done (4397287); remote reconnect not run in the app (would write the real known_hosts) |
-| USE-9 | Auto-refresh | FSEvents for local; refresh remote on app activation | todo |
+| USE-9 | Auto-refresh | FSEvents for local; refresh remote on app activation | done (ef058ac); remote activation refresh checked by unit test only |
 | USE-10 | Drag & drop | between panes and with Finder | todo |
 | USE-11 | Quick Look + Copy Path | Space previews; context menu copies path | todo |
 | USE-12 | Edit saved connections | edit sheet; identity file and jump host fields | todo |
@@ -157,7 +161,8 @@ The review found:
   - Found while checking: the tap on the empty space was swallowed by the scroll view, fixed with a full-width filler inside the scroll content. System Events `click at` sends an accessibility press, which never reaches a tap gesture; a real `CGEvent` click is needed for such checks.
   - Suite: 144 tests, 0 failures, about 14.9 s.
   - USE-8 (4397287): RED = build failed on missing `AppSession`/`PaneSession`/`RestorePlan` and the `launch:` init. GREEN: 8 SessionRestoreTests (round trip and 0600/0700, corrupt file loads nil, pane state captures sort and hidden, start restores paths/sort/hidden/active, save writes current state, launch arguments win and do not save, missing folder falls back to home, restore plan for local/saved/ssh-config/unknown). App check: a seeded `session.json` reopened both `/tmp/dcmd-ui` panes with Size descending, hidden shown and the right pane active; navigating via ⌘L updated the file at once and again on quit, mode 0600. The seeded file was removed afterwards (the folder did not exist before). Suite: 152 tests, 0 failures, about 15.1 s.
-- Next step: USE-9 (auto-refresh).
+  - USE-9 (ef058ac): RED = build failed on missing `DirectoryWatcher`/`autoRefresh`/`refreshIfIdle`/`refreshRemotePanes`. GREEN: 7 AutoRefreshTests (fires for the folder, ignores subfolders, a pane shows an external add and remove keeping the selection, the watcher follows navigation and stops when off, remote panes are not watched, a watcher refresh never cancels a navigation, activation re-lists remote panes only). 5 extra runs of these tests, all green (about 1.6 s each). App check on `/tmp/dcmd-ui`: a file and a folder created from the shell appeared in both panes with no refresh; that launch, with arguments, wrote no `session.json`. Suite: 159 tests, 0 failures, about 16.4 s.
+- Next step: USE-10 (drag & drop).
 
 ## Log
 - 2026-12-10: doc created from the product review.

@@ -50,6 +50,8 @@ The review found:
 - **USE-2 conflicts:** the transfer job first plans every item (`ConflictPlan`): each existing name is asked about in a sheet (Replace, Skip, Keep Both = "name N.ext", Replace if Newer = strictly newer mtime), with "apply to all remaining". Nothing is written until all answers are in; cancelling a question cancels the job (no error). Replace still deletes first (Trash locally).
 - **USE-3 report:** copy/move/delete record per-item failures and keep going (cancellation still stops the job). A summary sheet lists them with Retry Failed, which queues only those items (a replace whose old item is already gone just writes). Local deletes go path by path; remote deletes try one `rm -rf` batch and fall back to path by path only on error.
 - **USE-6 history:** each pane keeps a back stack (max 100) and a forward stack. Only real path changes are recorded (reload and failed navigations are not); a new navigation clears forward; switching provider clears both. Going back to the parent re-selects the folder you came from.
+- **USE-7 path bar:** `PathUtil.breadcrumbs` gives one crumb per folder, starting at `~` inside a non-root home. A crumb click selects the child you came from. The empty space after the crumbs (a real click) or ⌘L swaps in the text field; Enter navigates, Esc or losing focus goes back.
+- **Launch arguments (5d01676):** `--left`/`--right <absolute path>` open the panes on given folders, so app checks run on throwaway folders, never the home folder.
 - **SEC-10 signing:** `build_app.sh` signs with the hardened runtime (`--options runtime`). It uses ad-hoc signing by default, or `SIGN_IDENTITY` when set, so a stable identity keeps Keychain ACLs across rebuilds.
 
 ## Tasks
@@ -78,7 +80,7 @@ The review found:
 | USE-4 | Commander-style marking | Insert/Space mark, +/- by pattern, ⌘A, * invert | done (fdb24e5) |
 | USE-5 | Type-ahead + quick filter | typing jumps; filter field narrows the list | done (e50fc5c) |
 | USE-6 | Back/forward history | ⌘[ / ⌘] per pane | done (45290b5) |
-| USE-7 | Breadcrumb path bar | clickable components | todo |
+| USE-7 | Breadcrumb path bar | clickable components | done (d095b86) |
 | USE-8 | Restore session | panes reopen at last path/connection, sort kept | todo |
 | USE-9 | Auto-refresh | FSEvents for local; refresh remote on app activation | todo |
 | USE-10 | Drag & drop | between panes and with Finder | todo |
@@ -146,7 +148,11 @@ The review found:
 - Slice 4 complete. Pending manual checks: SEC-2 alert, USE-1 queue, USE-2/USE-3 sheets.
 - Slice 5 (USE-6 onwards), 2026-12-10:
   - USE-6 (45290b5): RED = build failed on missing `canGoBack`/`canGoForward`/`goBack`. GREEN: 5 HistoryTests (back and forward, new navigation clears forward, reload and failed paths not recorded, goUp recorded, provider switch clears). ⌘[ / ⌘] in the Go menu and chevrons in the pane header. Suite: 140 tests, 0 failures, about 14.7 s.
-- Next step: USE-7 (breadcrumb path bar).
+  - Launch arguments (5d01676): 1 LaunchOptionsTests (no RED step; a test tool, not a review item).
+  - USE-7 (d095b86): RED = build failed on missing `PathUtil.breadcrumbs`. GREEN: 3 BreadcrumbTests (root and absolute, `~` for home but not a `/Users/meow` sibling or home's parent, root home, messy paths). App check on `/tmp/dcmd-ui/deep/nested/folder` and `/usr/local/bin`: crumbs render, clicking `deep` opens it with `nested` selected and Back enabled; ⌘L shows the field with the path selected; typing `/tmp/dcmd-ui` + Enter navigates; Esc returns to the crumbs.
+  - Found while checking: the tap on the empty space was swallowed by the scroll view, fixed with a full-width filler inside the scroll content. System Events `click at` sends an accessibility press, which never reaches a tap gesture; a real `CGEvent` click is needed for such checks.
+  - Suite: 144 tests, 0 failures, about 14.9 s.
+- Next step: USE-8 (restore session).
 
 ## Log
 - 2026-12-10: doc created from the product review.

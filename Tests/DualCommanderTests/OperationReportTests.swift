@@ -39,6 +39,19 @@ final class OperationReportTests: XCTestCase {
         XCTAssertFalse(m.isBusy)
     }
 
+    /// Found driving the app: the progress ticker woke from its cancelled sleep and wrote the
+    /// snapshot back after the job had cleared it, leaving "5 KB of 5 KB" + Cancel on screen.
+    func testProgressBarClearsAfterACopy() async throws {
+        try fm.createDirectory(atPath: path("src/docs"), withIntermediateDirectories: true)
+        try write("src/docs/big.txt", String(repeating: "x", count: 5000))
+        let m = await model()
+        m.copySelection()
+        await waitIdle(m)
+        try await Task.sleep(nanoseconds: 600_000_000) // longer than one ticker period
+        XCTAssertEqual(read("dst/docs/big.txt")?.count, 5000)
+        XCTAssertNil(m.transfer, "the progress bar must not come back after the job ends")
+    }
+
     func testCopyContinuesPastAFailureAndRetries() async throws {
         // An unreadable folder: its contents cannot be listed. (An unreadable file would
         // still copy, because an APFS clone only needs metadata.)

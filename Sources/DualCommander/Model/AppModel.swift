@@ -1307,6 +1307,9 @@ final class AppModel {
         let ticker = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 250_000_000)
+                // Cancellation wakes the sleep early; writing now would resurrect the
+                // progress bar after the job has already cleared it.
+                if Task.isCancelled { break }
                 self?.transfer = progress.snapshot()
             }
         }

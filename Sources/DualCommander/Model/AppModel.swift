@@ -58,6 +58,7 @@ final class AppModel {
     /// A provider is in use while any tab shows it.
     private func isInUse(_ provider: any FileSystemProvider) -> Bool {
         allPanes.contains { PaneModel.same($0.provider, provider) }
+            || externalEdits.contains { PaneModel.same($0.provider, provider) }
     }
 
     /// Opens a tab after the current one, on the same folder and connection.
@@ -646,6 +647,123 @@ final class AppModel {
         where pane.provider.endpointID == doc.provider.endpointID && pane.path == dir {
             Task { await pane.reload() }
         }
+    }
+
+    // MARK: External edit (FEAT-3)
+
+    /// Remote files open in another app whose saves are uploaded back.
+    private(set) var externalEdits: [ExternalEdit] = []
+    /// The external edit whose server copy changed, waiting for Overwrite or Stop.
+    var externalConflict: ExternalEdit?
+    /// Opens a file in another app; `textOnly` asks for a text editor instead of the default
+    /// app. Tests replace it so no app is launched.
+    @ObservationIgnored var externalOpener: @MainActor (URL, Bool) -> Void = { ExternalEdit.open($0, textOnly: $1) }
+    @ObservationIgnored var externalEditMaxBytes: Int64 = 50 * 1024 * 1024
+
+    /// ⇧F4: opens the selected file in its default app (a text editor for scripts and
+    /// executables). A remote file is downloaded to a private copy that is watched, and each
+    /// save is uploaded back.
+    func editExternally() {
+        let pane = activePane
+        guard let item = pane.selectedItems.first, !item.isParent else { return }
+        guard !item.isDirectory else {
+            errorMessage = "\(item.name) is a folder or package; Edit Externally works on files only."
+            return
+        }
+        let textOnly = OpenSafety.isRisky(name: item.name, permissions: item.permissions)
+        guard let ssh = pane.provider as? SSHProvider else {
+            externalOpener(URL(fileURLWithPath: item.path), textOnly)
+            return
+        }
+        if let open = externalEdits.first(where: { $0.provider.endpointID == ssh.endpointID && $0.remotePath == item.path }) {
+            externalOpener(open.local, textOnly)
+            return
+        }
+        guard item.size <= externalEditMaxBytes else {
+            errorMessage = "\(item.name) is larger than \(ByteCountFormatter.string(fromByteCount: externalEditMaxBytes, countStyle: .file)); copy it to a local pane to edit it."
+            return
+        }
+        run("Downloading \(item.name) for editing…") { [weak self] in
+            let stamp = try await ssh.fileStamp(item.path)
+            let dir = try TempFiles.shared.makeOpenDirectory()
+            let local = dir.appendingPathComponent(item.name)
+            try await ssh.download(item.path, to: local.path)
+            try Quarantine.mark(local)
+            guard let self else { return }
+            let edit = ExternalEdit(provider: ssh, remotePath: item.path, local: local, serverStamp: stamp)
+            edit.watcher = DirectoryWatcher(path: dir.path) { [weak self, weak edit] in
+                guard let self, let edit else { return }
+                self.externalCopyChanged(edit)
+            }
+            self.externalEdits.append(edit)
+            self.externalOpener(local, textOnly)
+        }
+    }
+
+    /// The watched folder changed: uploads the copy when it was saved since the last sync.
+    private func externalCopyChanged(_ edit: ExternalEdit) {
+        guard externalEdits.contains(where: { $0 === edit }) else { return }
+        switch edit.state {
+        case .uploading: edit.recheck = true; return
+        case .conflict: return
+        case .watching, .failed: break
+        }
+        guard let now = ExternalEdit.LocalStamp(edit.local), now != edit.localStamp else { return }
+        uploadExternal(edit, overwrite: false)
+    }
+
+    private func uploadExternal(_ edit: ExternalEdit, overwrite: Bool) {
+        edit.state = .uploading
+        edit.recheck = false
+        Task { [weak self] in
+            do {
+                let before = ExternalEdit.LocalStamp(edit.local)
+                if !overwrite, try await edit.provider.fileStamp(edit.remotePath) != edit.serverStamp {
+                    edit.state = .conflict
+                    if self?.externalEdits.contains(where: { $0 === edit }) == true { self?.externalConflict = edit }
+                    return
+                }
+                let data = try Data(contentsOf: edit.local)
+                try await edit.provider.writeFile(edit.remotePath, data: data)
+                edit.serverStamp = try await edit.provider.fileStamp(edit.remotePath)
+                edit.localStamp = before
+                edit.uploads += 1
+                edit.state = .watching
+                self?.externalUploaded(edit)
+            } catch {
+                edit.state = .failed(error.localizedDescription)
+            }
+            if edit.recheck { self?.externalCopyChanged(edit) }
+        }
+    }
+
+    private func externalUploaded(_ edit: ExternalEdit) {
+        let dir = PathUtil.parent(edit.remotePath)
+        for pane in allPanes where pane.provider.endpointID == edit.provider.endpointID && pane.path == dir {
+            Task { await pane.reload() }
+        }
+    }
+
+    /// Overwrite uploads the local copy over the changed server file; otherwise the server
+    /// copy is kept and the file is no longer watched.
+    func resolveExternalConflict(_ edit: ExternalEdit, overwrite: Bool) {
+        if externalConflict === edit { externalConflict = nil }
+        if overwrite { uploadExternal(edit, overwrite: true) } else { stopExternalEdit(edit) }
+    }
+
+    /// Uploads again after a failure (the server-change check still applies).
+    func retryExternalEdit(_ edit: ExternalEdit) {
+        guard case .failed = edit.state else { return }
+        uploadExternal(edit, overwrite: false)
+    }
+
+    /// Stops watching the copy. The copy itself stays until the app quits, because the other
+    /// app may still have it open.
+    func stopExternalEdit(_ edit: ExternalEdit) {
+        edit.watcher = nil
+        externalEdits.removeAll { $0 === edit }
+        if externalConflict === edit { externalConflict = nil }
+        release(edit.provider)
     }
 
     func revealInFinder(_ item: FileItem) {

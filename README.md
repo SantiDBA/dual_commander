@@ -24,6 +24,7 @@ Requires macOS 14+ and the Xcode command-line tools. No third-party dependencies
 | F2 | Rename |
 | F3 | View the selected file (on a folder: open it) |
 | F4 | Edit the selected text file (on a folder: open it) |
+| ⇧F4 | Edit the selected file in another app; remote saves are uploaded back |
 | ⌘Y | Quick Look the marked/selected items (remote files up to 50 MB are downloaded first, quarantined) |
 | ⌥⌘C | Copy the full paths of the marked/selected items (also in the context menu) |
 | F5 | Copy selection to the other pane |
@@ -117,6 +118,21 @@ F4 opens the selected file in a plain-text editor window; ⌘S saves it back, lo
 - Smart quotes, dashes, text replacement and autocorrect are off; undo and the find & replace bar (⌘F) work as usual.
 - Closing a window with unsaved changes asks Save / Don't Save / Cancel; quitting with unsaved editors asks before discarding them.
 
+## Edit externally (⇧F4)
+
+⇧F4 (Commander › Edit Externally, or the context menu) opens the selected file in its default app.
+
+- Remote files are downloaded into a private (owner-only, quarantined) temp folder. That folder is
+  watched, and every save of the copy is uploaded back over the existing connection, through the
+  same temp-file-and-verify write the F4 editor uses. The pane showing the folder reloads.
+- Before each upload the server file's size and modification time are compared with the last
+  download or upload. If it changed, nothing is uploaded: you choose Overwrite, Keep Server Copy
+  (stops watching), or Later.
+- The bottom bar lists the files being watched, with Stop Watching, Retry Upload and Overwrite.
+  The connection stays open while a file is watched; the copies are removed when the app quits.
+- Scripts and executables open in the default plain-text editor instead of their default app, so
+  editing never runs them. Local files open in place (nothing to upload). Files over 50 MB are refused.
+
 ## Tests
 
 ```bash
@@ -154,6 +170,7 @@ scripts/test_sshd.sh stop
 - The GNU `find` listing/size paths have only been exercised in code review, not against a live Linux host (the `perl` fallbacks are tested).
 - Remote rows cannot be dragged out to Finder yet (no file promises); drop them on a local pane instead.
 - UI is English-only (no localization yet).
+- Edit Externally watches only while the app runs; a save made after quitting, or after Stop Watching, is not uploaded. Two saves within the server's 1 s time resolution are told apart by the local copy, but a server-side change that keeps the size and the same second is not detected.
 - Sync compares by size and time only (no checksums); if both directions of a sync have failures, the error sheet shows the right → left ones.
 - macOS asks for folder-access permission (Desktop, Documents, Downloads…) the first time a pane opens them.
 

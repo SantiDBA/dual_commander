@@ -102,6 +102,7 @@ struct ContentView: View {
         .sheet(item: Binding(get: { model.syncRequest }, set: { if $0 == nil { model.cancelSync() } })) { r in
             SyncSheet(request: r)
         }
+        .externalConflictPrompt(model)
         .alert("Compare Folders", isPresented: Binding(
             get: { model.compareMessage != nil },
             set: { if !$0 { model.compareMessage = nil } })) {
@@ -147,6 +148,25 @@ struct FunctionBar: View {
                 key("F8", "Delete") { model.requestDelete() }
             }
             Spacer()
+            if !model.externalEdits.isEmpty {
+                Menu("\(model.externalEdits.count) edited externally") {
+                    ForEach(model.externalEdits) { edit in
+                        Section("\(edit.name) — \(edit.stateText)") {
+                            if edit.state == .conflict {
+                                Button("Overwrite Server Copy") { model.resolveExternalConflict(edit, overwrite: true) }
+                            }
+                            if case .failed = edit.state {
+                                Button("Retry Upload") { model.retryExternalEdit(edit) }
+                            }
+                            Button("Stop Watching") { model.stopExternalEdit(edit) }
+                        }
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .font(.caption)
+                .help("Remote files open in other apps; each save is uploaded back")
+            }
             if !model.queuedJobs.isEmpty {
                 Menu("\(model.queuedJobs.count) queued") {
                     ForEach(model.queuedJobs) { job in
@@ -197,6 +217,19 @@ struct FunctionBar: View {
 }
 
 extension View {
+    /// FEAT-3: an external edit whose server copy changed since it was downloaded.
+    func externalConflictPrompt(_ model: AppModel) -> some View {
+        alert("“\(model.externalConflict?.name ?? "")” changed on the server", isPresented: Binding(
+            get: { model.externalConflict != nil },
+            set: { if !$0 { model.externalConflict = nil } }), presenting: model.externalConflict) { e in
+            Button("Overwrite") { model.resolveExternalConflict(e, overwrite: true) }
+            Button("Keep Server Copy", role: .destructive) { model.resolveExternalConflict(e, overwrite: false) }
+            Button("Later", role: .cancel) {}
+        } message: { _ in
+            Text("Your saved copy was not uploaded. Overwrite replaces the server file with it; Keep Server Copy stops watching it. Later keeps it on hold (see the bottom bar).")
+        }
+    }
+
     /// The "Unknown host key" question an SSH connection is waiting on.
     func hostKeyPrompt(_ model: AppModel, when enabled: Bool = true) -> some View {
         alert("Unknown host key", isPresented: Binding(

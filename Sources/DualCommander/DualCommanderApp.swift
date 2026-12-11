@@ -98,6 +98,8 @@ struct CommanderCommands: Commands {
                 .keyboardShortcut(.function(3), modifiers: [])
             Button("Edit") { if let id = model.requestEdit() { openWindow(id: "editor", value: id) } }
                 .keyboardShortcut(.function(4), modifiers: [])
+            Button("Edit Externally") { model.editExternally() }
+                .keyboardShortcut(.function(4), modifiers: .shift)
             Button("Quick Look") { model.toggleQuickLook() }
                 .keyboardShortcut("y", modifiers: .command)
             Button("Copy Path") { model.copyPaths() }

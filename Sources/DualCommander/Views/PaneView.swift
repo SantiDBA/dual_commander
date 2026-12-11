@@ -376,6 +376,8 @@ struct PaneView: View {
         let items = ids.compactMap { pane.item(withID: $0) }.filter { !$0.isParent }
         if !items.isEmpty {
             Button("Open") { model.open(in: pane, ids: ids) }.disabled(items.count != 1)
+            Button("Edit Externally (⇧F4)") { model.active = pane.side; model.editExternally() }
+                .disabled(items.count != 1 || items[0].isDirectory)
             Divider()
             Button("Copy to Other Pane (F5)") { model.active = pane.side; model.copySelection() }
             Button("Move to Other Pane (F6)") { model.active = pane.side; model.moveSelection() }

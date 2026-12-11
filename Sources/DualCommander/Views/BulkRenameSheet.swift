@@ -31,14 +31,14 @@ struct BulkRenameSheet: View {
                 }
                 GridRow {
                     Text("Replace")
-                    TextField(request.rule.regex ? "replacement ($1, $2 …)" : "replacement",
+                    TextField(request.rule.regex ? String(localized: "replacement ($1, $2 …)") : String(localized: "replacement"),
                               text: $request.rule.replace).font(.body.monospaced())
                 }
                 GridRow {
                     Text("Case")
                     HStack(spacing: 16) {
                         Picker("", selection: $request.rule.caseChange) {
-                            ForEach(BulkRenameRule.CaseChange.allCases) { Text($0.rawValue).tag($0) }
+                            ForEach(BulkRenameRule.CaseChange.allCases) { Text($0.label).tag($0) }
                         }
                         .labelsHidden().frame(width: 140)
                         Stepper("Counter from \(request.rule.counterStart)", value: $request.rule.counterStart, in: 0...999_999)

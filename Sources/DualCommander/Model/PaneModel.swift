@@ -78,10 +78,14 @@ final class PaneModel {
     var summary: String {
         let entries = items.filter { !$0.isParent }
         let sel = selectedItems
-        if sel.isEmpty { return "\(entries.count) items" + (filterText.isEmpty ? "" : " (filtered)") }
+        if sel.isEmpty {
+            return String(localized: "\(entries.count) items") + (filterText.isEmpty ? "" : String(localized: " (filtered)"))
+        }
         let bytes = sel.filter { !$0.isDirectory }.reduce(Int64(0)) { $0 + $1.size }
-        let verb = items.contains { marked.contains($0.id) } ? "marked" : "selected"
-        return "\(sel.count) of \(entries.count) \(verb) · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))"
+        let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        return items.contains { marked.contains($0.id) }
+            ? String(localized: "\(sel.count) of \(entries.count) marked · \(size)")
+            : String(localized: "\(sel.count) of \(entries.count) selected · \(size)")
     }
 
     // MARK: Navigation

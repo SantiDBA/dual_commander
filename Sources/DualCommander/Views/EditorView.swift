@@ -20,11 +20,11 @@ struct EditorView: View {
                 Divider()
                 content(doc)
             } else {
-                placeholder("This file is no longer open.")
+                placeholder(String(localized: "This file is no longer open."))
             }
         }
         .frame(minWidth: 480, minHeight: 300)
-        .navigationTitle(doc?.name ?? "Editor")
+        .navigationTitle(doc?.name ?? String(localized: "Editor"))
         .task(id: documentID) {
             // A window restored from a previous launch has no document behind it.
             guard let doc else { dismiss(); return }
@@ -65,7 +65,7 @@ struct EditorView: View {
     private func info(_ doc: EditorDocument) -> String {
         var parts = [doc.provider.isRemote ? "\(doc.provider.title):\(doc.path)" : doc.path]
         if doc.state == .ready { parts.append(doc.format.displayName) }
-        if doc.isSaving { parts.append("Saving…") } else if doc.isDirty { parts.append("Edited") }
+        if doc.isSaving { parts.append(String(localized: "Saving…")) } else if doc.isDirty { parts.append(String(localized: "Edited")) }
         return parts.joined(separator: " · ")
     }
 
@@ -78,9 +78,9 @@ struct EditorView: View {
         var result = await doc.save(text)
         if result == .changedOnDisk {
             let choice = await ask(
-                "“\(doc.name)” changed on disk since you opened it.",
-                info: "Overwriting replaces the other changes with yours.",
-                buttons: ["Cancel", "Overwrite"])   // Return must not overwrite
+                String(localized: "“\(doc.name)” changed on disk since you opened it."),
+                info: String(localized: "Overwriting replaces the other changes with yours."),
+                buttons: [String(localized: "Cancel"), String(localized: "Overwrite")])   // Return must not overwrite
             guard choice == 1 else { return false }
             result = await doc.save(text, overwrite: true)
         }
@@ -89,7 +89,7 @@ struct EditorView: View {
             model.fileSaved(doc)
             return true
         case .failed(let message):
-            _ = await ask("Could not save “\(doc.name)”.", info: message, buttons: ["OK"])
+            _ = await ask(String(localized: "Could not save “\(doc.name)”."), info: message, buttons: [String(localized: "OK")])
             return false
         case .changedOnDisk:
             return false
@@ -99,9 +99,9 @@ struct EditorView: View {
     private func confirmClose(_ window: NSWindow) -> Bool {
         guard let doc, doc.isDirty else { return true }
         Task {
-            let choice = await ask("Save changes to “\(doc.name)”?",
-                                   info: "Your changes are lost if you don't save them.",
-                                   buttons: ["Save", "Cancel", "Don't Save"])
+            let choice = await ask(String(localized: "Save changes to “\(doc.name)”?"),
+                                   info: String(localized: "Your changes are lost if you don't save them."),
+                                   buttons: [String(localized: "Save"), String(localized: "Cancel"), String(localized: "Don't Save")])
             switch choice {
             case 0: if await save(doc) { window.close() }
             case 2: window.close()

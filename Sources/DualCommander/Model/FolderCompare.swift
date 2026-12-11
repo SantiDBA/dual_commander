@@ -31,13 +31,15 @@ struct FolderDiff: Equatable {
 enum SyncDirection: String, CaseIterable, Identifiable {
     case leftToRight, rightToLeft, both
     var id: String { rawValue }
-    var label: String {
+    /// The English label, which is also its localization key.
+    var labelKey: String {
         switch self {
         case .leftToRight: return "Left → Right"
         case .rightToLeft: return "Right → Left"
         case .both: return "Both ways"
         }
     }
+    var label: String { String(localized: String.LocalizationValue(labelKey)) }
     var toRight: Bool { self != .rightToLeft }
     var toLeft: Bool { self != .leftToRight }
 }

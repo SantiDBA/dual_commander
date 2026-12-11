@@ -21,7 +21,7 @@ struct ConnectSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Connect \(side == .left ? "left" : "right") pane via SFTP")
+            Text(side == .left ? LocalizedStringKey("Connect left pane via SFTP") : LocalizedStringKey("Connect right pane via SFTP"))
                 .font(.headline)
 
             Form {
@@ -44,7 +44,7 @@ struct ConnectSheet: View {
                     .help("Runs every command and the sftp server as root through sudo -n. Needs NOPASSWD in sudoers; a password is never sent.")
                 Toggle("Save connection", isOn: $saveIt)
                 if saveIt {
-                    TextField("Name", text: $name, prompt: Text(host.isEmpty ? "shown in the pane menu" : host))
+                    TextField("Name", text: $name, prompt: Text(host.isEmpty ? String(localized: "shown in the pane menu") : host))
                     Toggle("Remember password in Keychain", isOn: $rememberPassword)
                         .disabled(password.isEmpty)
                 }
@@ -82,7 +82,7 @@ struct ConnectSheet: View {
         }
         guard let h = trimmed(host) else { return }
         if let p = trimmed(port), Int(p) == nil {
-            error = "Port must be a number."
+            error = String(localized: "Port must be a number.")
             return
         }
         let info = SSHConnectionInfo(host: h, user: trimmed(user), port: trimmed(port).flatMap(Int.init),

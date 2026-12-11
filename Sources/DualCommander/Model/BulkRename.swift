@@ -5,6 +5,9 @@ struct BulkRenameRule: Equatable, Sendable {
     enum CaseChange: String, CaseIterable, Identifiable, Sendable {
         case none = "Keep", lower = "lowercase", upper = "UPPERCASE", title = "Title Case"
         var id: String { rawValue }
+        /// The English label (the raw value), which is also its localization key.
+        var labelKey: String { rawValue }
+        var label: String { String(localized: String.LocalizationValue(labelKey)) }
     }
 
     /// `[N]` name without extension, `[E]` extension with its dot, `[C]` counter. Other text is literal.

@@ -244,6 +244,19 @@ folder; inside an archive it opens the folder that holds the archive.
 - The ssh command is written to a private, owner-only `.command` script that deletes itself when
   Terminal runs it. Every argument, and the remote folder, is single-quoted, never interpreted.
 
+## Languages
+
+The app is bilingual: English and Spanish. It follows the macOS language order, so it shows Spanish
+when Spanish ranks above English and English otherwise (English is also the fallback).
+
+- Pin one language for this app only: System Settings → General → Language & Region → Applications,
+  or `defaults write local.dualcommander AppleLanguages '(en)'` (use `'(es)'` for Spanish;
+  `defaults delete local.dualcommander AppleLanguages` follows the system again).
+- One-off launch: `build/DualCommander.app/Contents/MacOS/DualCommander -AppleLanguages '(en)'`.
+- `swift run` has no bundle, so it is always English.
+- Translations live in `Localization/es.lproj/Localizable.strings`; the English source strings are
+  the keys. `LocalizationTests` fails if a UI string has no Spanish entry or an entry is stale.
+
 ## Tests
 
 ```bash
@@ -274,6 +287,7 @@ The SMB tests use a fake mounter (no real share is mounted); the only NetFS call
 - `Model/S3Provider.swift` — S3 provider over the `aws` CLI (prefix folders, markers, server-side copies), profile list
 - `Model/SMBMount.swift` — SMB share info/URL, mount table lookup, private mount point, NetFS mounter
 - `Model/PaneModel.swift`, `Model/AppModel.swift` — pane state and file operations
+- `Localization/` — Spanish table (`es.lproj`); English strings in the sources are the keys
 - `Views/` — SwiftUI panes, function bar, SFTP connect sheet, `ViewerView` (F3 window), `EditorView` (F4 window, close guard)
 
 ## Drag and drop
@@ -291,7 +305,7 @@ The SMB tests use a fake mounter (no real share is mounted); the only NetFS call
 - The GNU `find` listing/size paths have only been exercised in code review, not against a live Linux host (the `perl` fallbacks are tested).
 - Remote rows cannot be dragged out to Finder yet (no file promises); drop them on a local pane instead.
 - Find Files collects every match before listing them, and unreadable remote folders are skipped silently. Remote content search ignores case the way the host's `grep -i` does, which may also fold non-ASCII letters.
-- UI is English-only (no localization yet).
+- Error and status messages built by the model layer (for example failed transfers) are English in both languages.
 - Multi-Rename compares names ignoring case even on case-sensitive servers, so `a` and `A` count as a collision there too.
 - Open in Terminal always uses Terminal.app, and the remote `cd … || …; exec "$SHELL" -l` line needs a POSIX-like login shell on the server (fish or csh may not run it).
 - Edit Externally watches only while the app runs; a save made after quitting, or after Stop Watching, is not uploaded. Two saves within the server's 1 s time resolution are told apart by the local copy, but a server-side change that keeps the size and the same second is not detected.
@@ -302,4 +316,4 @@ The SMB tests use a fake mounter (no real share is mounted); the only NetFS call
 
 ## Roadmap ideas
 
-- Spanish localization
+- An in-app language picker (today the app follows the macOS language settings).

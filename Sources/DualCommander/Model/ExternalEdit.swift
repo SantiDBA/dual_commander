@@ -54,10 +54,10 @@ final class ExternalEdit: Identifiable {
 
     var stateText: String {
         switch state {
-        case .watching: return uploads == 0 ? "watching for saves" : "uploaded \(uploads)×"
-        case .uploading: return "uploading…"
-        case .conflict: return "changed on the server"
-        case .failed(let m): return "upload failed: \(m)"
+        case .watching: return uploads == 0 ? String(localized: "watching for saves") : String(localized: "uploaded \(uploads)×")
+        case .uploading: return String(localized: "uploading…")
+        case .conflict: return String(localized: "changed on the server")
+        case .failed(let m): return String(localized: "upload failed: \(m)")
         }
     }
 

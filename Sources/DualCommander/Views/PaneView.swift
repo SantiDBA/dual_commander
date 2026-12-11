@@ -243,10 +243,10 @@ struct PaneView: View {
 
     private var localPlaces: [(String, String)] {
         let home = NSHomeDirectory()
-        var places = [("Home", home), ("Desktop", home + "/Desktop"), ("Documents", home + "/Documents"),
-                      ("Downloads", home + "/Downloads"), ("Applications", "/Applications"), ("/", "/")]
+        var places = [(String(localized: "Home"), home), (String(localized: "Desktop"), home + "/Desktop"), (String(localized: "Documents"), home + "/Documents"),
+                      (String(localized: "Downloads"), home + "/Downloads"), (String(localized: "Applications"), "/Applications"), ("/", "/")]
         let vols = (try? FileManager.default.contentsOfDirectory(atPath: "/Volumes")) ?? []
-        places += vols.sorted().map { ("Volume: \($0)", "/Volumes/\($0)") }
+        places += vols.sorted().map { (String(localized: "Volume: \($0)"), "/Volumes/\($0)") }
         return places
     }
 

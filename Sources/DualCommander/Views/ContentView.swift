@@ -24,6 +24,18 @@ struct ContentView: View {
         DispatchQueue.main.async { focus = side }
     }
 
+    private var markTitle: String {
+        model.markPatternAdds == false ? String(localized: "Unmark Files") : String(localized: "Mark Files")
+    }
+
+    private var markButton: String {
+        model.markPatternAdds == false ? String(localized: "Unmark") : String(localized: "Mark")
+    }
+
+    private var compareText: String {
+        (model.compareMessage ?? "") + String(localized: "\nThe marked items are newer or missing on the other side; F5 copies them.")
+    }
+
     var body: some View {
         @Bindable var model = model
         VStack(spacing: 0) {
@@ -77,11 +89,11 @@ struct ContentView: View {
             Button("Rename") { model.confirmRename() }.keyboardShortcut(.defaultAction)
             Button("Cancel", role: .cancel) {}
         }
-        .alert(model.markPatternAdds == false ? "Unmark Files" : "Mark Files", isPresented: Binding(
+        .alert(markTitle, isPresented: Binding(
             get: { model.markPatternAdds != nil },
             set: { if !$0 { model.markPatternAdds = nil } })) {
             TextField("Pattern, e.g. *.txt; *.log", text: $model.markPatternText)
-            Button(model.markPatternAdds == false ? "Unmark" : "Mark") { model.confirmMarkPattern() }
+            Button(markButton) { model.confirmMarkPattern() }
                 .keyboardShortcut(.defaultAction)
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -117,7 +129,7 @@ struct ContentView: View {
             set: { if !$0 { model.compareMessage = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text((model.compareMessage ?? "") + "\nThe marked items are newer or missing on the other side; F5 copies them.")
+            Text(compareText)
         }
         .alert("Open a file that can run code?", isPresented: Binding(
             get: { model.riskyOpen != nil },
@@ -214,7 +226,7 @@ struct FunctionBar: View {
             .help("Cancel (Esc)")
     }
 
-    private func key(_ k: String, _ title: String, action: @escaping () -> Void) -> some View {
+    private func key(_ k: String, _ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 4) {
                 Text(k).font(.caption.monospaced().bold()).foregroundStyle(.secondary)

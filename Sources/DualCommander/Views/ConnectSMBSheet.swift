@@ -18,7 +18,7 @@ struct ConnectSMBSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Connect \(side == .left ? "left" : "right") pane to an SMB share")
+            Text(side == .left ? LocalizedStringKey("Connect left pane to an SMB share") : LocalizedStringKey("Connect right pane to an SMB share"))
                 .font(.headline)
 
             Form {
@@ -57,7 +57,7 @@ struct ConnectSMBSheet: View {
     private func connect() {
         let t = { (s: String) in s.trimmingCharacters(in: .whitespaces) }
         let portText = t(port)
-        if !portText.isEmpty && Int(portText) == nil { error = "Port must be a number."; return }
+        if !portText.isEmpty && Int(portText) == nil { error = String(localized: "Port must be a number."); return }
         let info = SMBConnectionInfo(host: t(host), share: t(share),
                                      user: t(user).isEmpty ? nil : t(user),
                                      domain: t(domain).isEmpty ? nil : t(domain),

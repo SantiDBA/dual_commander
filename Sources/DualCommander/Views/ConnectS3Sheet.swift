@@ -17,7 +17,7 @@ struct ConnectS3Sheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Connect \(side == .left ? "left" : "right") pane to S3")
+            Text(side == .left ? LocalizedStringKey("Connect left pane to S3") : LocalizedStringKey("Connect right pane to S3"))
                 .font(.headline)
 
             Form {

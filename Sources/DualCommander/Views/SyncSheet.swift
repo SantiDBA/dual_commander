@@ -9,8 +9,8 @@ struct SyncSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Synchronize Folders").font(.headline)
             Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 2) {
-                folder("Left", request.leftDir, request.left)
-                folder("Right", request.rightDir, request.right)
+                folder(String(localized: "Left"), request.leftDir, request.left)
+                folder(String(localized: "Right"), request.rightDir, request.right)
             }
             Picker("Direction", selection: Binding(
                 get: { request.direction },

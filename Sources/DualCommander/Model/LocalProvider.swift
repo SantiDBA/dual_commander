@@ -2,7 +2,7 @@ import Foundation
 
 final class LocalProvider: FileSystemProvider, @unchecked Sendable {
     let endpointID = "local"
-    let title = "Local Disk"
+    let title = String(localized: "Local Disk")
     let isRemote = false
 
     private var fm: FileManager { FileManager.default }

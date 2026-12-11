@@ -1,0 +1,2 @@
+/* English is the development language: the source strings are the keys, so this table is
+   intentionally empty. It exists so macOS lists English as a supported localization. */

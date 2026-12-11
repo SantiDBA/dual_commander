@@ -82,8 +82,8 @@ struct SearchSheet: View {
                 .font(.caption).foregroundStyle(.secondary)
         case .searching: HStack { ProgressView().controlSize(.small); Text("Searching…") }
         case .done(let r):
-            Text(r.hits.isEmpty ? "No matches" :
-                    "\(r.hits.count) match\(r.hits.count == 1 ? "" : "es")" + (r.truncated ? " (first \(r.hits.count) shown)" : ""))
+            Text(r.hits.isEmpty ? String(localized: "No matches") :
+                    String(localized: "\(r.hits.count) match(es)") + (r.truncated ? String(localized: " (first \(r.hits.count) shown)") : ""))
                 .font(.caption)
         case .failed(let message): Text(message).foregroundStyle(.red).font(.caption).lineLimit(2)
         }

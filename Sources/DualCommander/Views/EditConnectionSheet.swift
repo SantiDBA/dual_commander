@@ -74,10 +74,9 @@ struct EditConnectionSheet: View {
                 Toggle("Use sudo (passwordless sudo -n only)", isOn: $sudo)
                     .help("Runs every command and the sftp server as root through sudo -n. Needs NOPASSWD in sudoers; a password is never sent.")
                 Picker("Password", selection: $passwordMode) {
-                    ForEach(PasswordMode.allCases) { m in
-                        Text(m.rawValue).tag(m)
-                            .disabled(m == .remove && !original.hasPassword)
-                    }
+                    Text("Keep").tag(PasswordMode.keep)
+                    Text("Change").tag(PasswordMode.change)
+                    Text("Remove").tag(PasswordMode.remove).disabled(!original.hasPassword)
                 }
                 .pickerStyle(.segmented)
                 if passwordMode == .change {
@@ -102,7 +101,7 @@ struct EditConnectionSheet: View {
 
     private func save() {
         let p = port.trimmingCharacters(in: .whitespaces)
-        if !p.isEmpty, Int(p) == nil { error = "Port must be a number."; return }
+        if !p.isEmpty, Int(p) == nil { error = String(localized: "Port must be a number."); return }
         var c = original
         c.name = name
         c.host = host

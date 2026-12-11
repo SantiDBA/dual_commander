@@ -38,7 +38,7 @@ struct ViewerView: View {
             content
         }
         .frame(minWidth: 480, minHeight: 300)
-        .navigationTitle(request?.name ?? "Viewer")
+        .navigationTitle(request?.name ?? String(localized: "Viewer"))
         .task(id: requestID) {
             // A window restored from a previous launch has no request behind it.
             guard request != nil else { dismiss(); return }
@@ -54,7 +54,8 @@ struct ViewerView: View {
     private var header: some View {
         HStack(spacing: 10) {
             Picker("", selection: $mode) {
-                ForEach(Mode.allCases, id: \.self) { Text($0.rawValue) }
+                Text("Text").tag(Mode.text)
+                Text("Hex").tag(Mode.hex)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -70,7 +71,7 @@ struct ViewerView: View {
 
     @ViewBuilder private var content: some View {
         if request == nil {
-            placeholder("This file is no longer open.")
+            placeholder(String(localized: "This file is no longer open."))
         } else if let error {
             placeholder(error)
         } else if let loaded {
@@ -78,7 +79,7 @@ struct ViewerView: View {
             case (.text, .text(let s, _)):
                 ReadOnlyTextView(text: s, wrap: wrap)
             case (.text, .binary):
-                placeholder("Binary file — switch to Hex to see its bytes.")
+                placeholder(String(localized: "Binary file — switch to Hex to see its bytes."))
             case (.hex, _):
                 if let hexText { ReadOnlyTextView(text: hexText, wrap: false) }
                 else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -101,12 +102,12 @@ struct ViewerView: View {
         if let loaded {
             switch loaded.content {
             case .text(_, let enc): parts.append(Self.encodingName(enc))
-            case .binary: parts.append("binary")
+            case .binary: parts.append(String(localized: "binary"))
             }
             if mode == .hex, loaded.data.count > FileDocumentLoader.hexLimit {
-                parts.append("hex shows first \(f.string(fromByteCount: Int64(FileDocumentLoader.hexLimit)))")
+                parts.append(String(localized: "hex shows first \(f.string(fromByteCount: Int64(FileDocumentLoader.hexLimit)))"))
             } else if loaded.truncated {
-                parts.append("showing first \(f.string(fromByteCount: Int64(loaded.data.count)))")
+                parts.append(String(localized: "showing first \(f.string(fromByteCount: Int64(loaded.data.count)))"))
             }
         }
         return parts.joined(separator: " · ")

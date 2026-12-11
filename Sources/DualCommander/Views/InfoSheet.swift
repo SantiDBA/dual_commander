@@ -64,7 +64,7 @@ struct InfoSheet: View {
         Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
             GridRow {
                 Text("Kind").foregroundStyle(.secondary)
-                Text(info.isDirectory ? "Folder" : info.isRegular ? "File" : "Special file")
+                Text(info.isDirectory ? String(localized: "Folder") : info.isRegular ? String(localized: "File") : String(localized: "Special file"))
             }
             if !info.isDirectory {
                 GridRow {
@@ -105,7 +105,7 @@ struct InfoSheet: View {
                     Text("Write").font(.caption)
                     Text("Execute").font(.caption)
                 }
-                ForEach(Array(["Owner", "Group", "Others"].enumerated()), id: \.offset) { row, label in
+                ForEach(Array([String(localized: "Owner"), String(localized: "Group"), String(localized: "Others")].enumerated()), id: \.offset) { row, label in
                     GridRow {
                         Text(label)
                         ForEach(0..<3) { col in

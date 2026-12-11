@@ -676,7 +676,8 @@ final class AppModel {
 
     var riskyOpenMessage: String {
         guard let r = riskyOpen else { return "" }
-        return "“\(r.item.name)” from \(r.provider.title) is an app, script, installer or executable. Opening it may run code from that server. macOS will still check it before it runs."
+        let source = r.provider is ArchiveProvider ? "that archive" : "that server"
+        return "“\(r.item.name)” from \(r.provider.title) is an app, script, installer or executable. Opening it may run code from \(source). macOS will still check it before it runs."
     }
 
     func confirmRiskyOpen() {
@@ -1474,7 +1475,7 @@ final class AppModel {
 
     func requestDelete() {
         let items = activePane.selectedItems
-        guard !items.isEmpty else { return }
+        guard !items.isEmpty, !refusedAsReadOnly("nothing in it can be deleted") else { return }
         deleteCandidates = items
         startDeleteSummary(items, on: activePane.provider)
         showDeleteConfirm = true
@@ -1563,7 +1564,15 @@ final class AppModel {
 
     // MARK: New folder / Rename
 
+    /// Archives are read-only: say so before a dialog asks for anything (F7, F2, F8).
+    private func refusedAsReadOnly(_ reason: String) -> Bool {
+        guard activePane.provider.isReadOnly else { return false }
+        errorMessage = "“\(activePane.provider.title)” is read-only: \(reason)."
+        return true
+    }
+
     func requestMkdir() {
+        guard !refusedAsReadOnly("copy it out to change it") else { return }
         promptText = ""
         showMkdir = true
     }
@@ -1582,7 +1591,8 @@ final class AppModel {
 
     func requestRename() {
         if activePane.selectedItems.count > 1 { Task { await requestBulkRename() }; return }
-        guard let item = activePane.selectedItems.first, activePane.selectedItems.count == 1 else { return }
+        guard let item = activePane.selectedItems.first, activePane.selectedItems.count == 1,
+              !refusedAsReadOnly("nothing in it can be renamed") else { return }
         renameTarget = item
         promptText = item.name
         showRename = true

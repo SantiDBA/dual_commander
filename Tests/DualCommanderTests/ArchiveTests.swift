@@ -182,6 +182,34 @@ final class ArchiveTests: XCTestCase {
         XCTAssertTrue(m.editors.isEmpty)
     }
 
+    /// SEC-2: a script inside an archive asks before it is extracted and opened.
+    func testOpeningAScriptInsideAnArchiveAsksFirst() async throws {
+        try "# empty".write(toFile: p("src/x.py"), atomically: true, encoding: .utf8)
+        try sh("/usr/bin/zip", ["-q", p("risk.zip"), "x.py"], in: p("src"))
+        let m = try await modelInside("risk.zip")
+        m.open(in: m.left, ids: ["/x.py"])
+        XCTAssertEqual(m.riskyOpen?.item.name, "x.py", "no confirmation before opening a script")
+        XCTAssertFalse(m.isBusy, "nothing is extracted until the user answers")
+        XCTAssertTrue(m.riskyOpenMessage.contains("that archive"), m.riskyOpenMessage)
+        XCTAssertFalse(m.riskyOpenMessage.contains("server"), m.riskyOpenMessage)
+    }
+
+    /// F7, F2 and F8 say "read-only" up front instead of failing after the dialog.
+    func testChangingDialogsAreRefusedInsideAnArchive() async throws {
+        let m = try await modelInside("t.zip")
+        m.left.selection = ["/a b.txt"]
+        for (name, request, shown) in [
+            ("F7", { m.requestMkdir() }, { m.showMkdir }),
+            ("F2", { m.requestRename() }, { m.showRename }),
+            ("F8", { m.requestDelete() }, { m.showDeleteConfirm }),
+        ] as [(String, () -> Void, () -> Bool)] {
+            m.errorMessage = nil
+            request()
+            XCTAssertFalse(shown(), "\(name) opened its dialog")
+            XCTAssertTrue(m.errorMessage?.contains("read-only") == true, "\(name): \(m.errorMessage ?? "no error")")
+        }
+    }
+
     func testNestedArchive() async throws {
         try sh("/usr/bin/tar", ["-cf", p("outer.tar"), "-C", root.path, "t.zip"])
         let m = try await modelInside("outer.tar")

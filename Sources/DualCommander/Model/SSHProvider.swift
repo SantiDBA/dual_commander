@@ -703,6 +703,44 @@ actor SSHProvider: FileSystemProvider {
         return FileStamp(size: size, mtime: mtime)
     }
 
+    // MARK: Get Info (FEAT-5)
+
+    func fileInfo(_ path: String) async throws -> FileInfo {
+        // GNU/busybox `stat -c`, else BSD `stat -f` (`%Mp%Lp` = setuid/sticky digit + rwx digits).
+        let script = "stat -L -c '%a %u %g %U %G %s %Y %F' -- \(sq(path)) 2>/dev/null"
+            + " || stat -L -f '%Mp%Lp %u %g %Su %Sg %z %m %HT' -- \(sq(path))"
+        let r = try await checked("sh -c \(sq(script))")
+        guard let info = Self.parseInfo(r.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            throw AppError("Cannot read the details of \((path as NSString).lastPathComponent)")
+        }
+        return info
+    }
+
+    func setPermissions(_ path: String, mode: Int) async throws {
+        try await checked("chmod -- \(String(mode & 0o7777, radix: 8)) \(sq(path))")
+    }
+
+    func setOwner(_ path: String, owner: String?, group: String?) async throws {
+        switch (owner, group) {
+        case let (o?, g?): try await checked("chown -- \(sq(o + ":" + g)) \(sq(path))")
+        case let (o?, nil): try await checked("chown -- \(sq(o)) \(sq(path))")
+        case let (nil, g?): try await checked("chgrp -- \(sq(g)) \(sq(path))")
+        case (nil, nil): return
+        }
+    }
+
+    /// `sha256sum` (GNU), else `shasum -a 256` (macOS/BSD). The file is read from stdin, so
+    /// odd names never reach the output.
+    func checksum(_ path: String) async throws -> String {
+        let script = "if command -v sha256sum >/dev/null 2>&1; then sha256sum < \(sq(path));"
+            + " else shasum -a 256 < \(sq(path)); fi"
+        let r = try await checked("sh -c \(sq(script))")
+        guard let hash = r.stdoutString.split(whereSeparator: \.isWhitespace).first, Self.isSHA256(hash) else {
+            throw AppError("Cannot compute the checksum of \((path as NSString).lastPathComponent)")
+        }
+        return hash.lowercased()
+    }
+
     /// Streams `data` into a remote temp file, checks it arrived whole, then copies it over the
     /// target with `cat >` so the target keeps its inode, mode, owner and symlinks. A dropped
     /// connection therefore never leaves the target half-written.

@@ -383,6 +383,7 @@ struct PaneView: View {
             Button("Move to Other Pane (F6)") { model.active = pane.side; model.moveSelection() }
             Button("Rename… (F2)") { model.active = pane.side; model.requestRename() }.disabled(items.count != 1)
             Divider()
+            Button("Get Info… (⌘I)") { model.active = pane.side; model.requestInfo() }.disabled(items.count != 1)
             Button("Copy Path (⌥⌘C)") { model.copyPaths(items.sorted { $0.name < $1.name }) }
             if !pane.provider.isRemote, items.count == 1 {
                 Button("Reveal in Finder") { model.revealInFinder(items[0]) }

@@ -39,6 +39,7 @@ Requires macOS 14+ and the Xcode command-line tools. No third-party dependencies
 | ⌘W | Close the active pane's tab (the window when it has a single tab) |
 | ⇧⌘] / ⇧⌘[ | Next / previous tab of the active pane |
 | ⇧⌘F | Find files by name and/or contents in the active pane's folder and its subfolders |
+| ⌘I | Get Info: permissions, owner/group, folder size, SHA-256 of the selected item |
 | ⇧⌘C | Compare the two panes' folders (marks what differs) |
 | ⌥⌘S | Synchronize the two panes' folders |
 | Esc | Cancel the running copy/move/download |
@@ -134,6 +135,20 @@ F4 opens the selected file in a plain-text editor window; ⌘S saves it back, lo
 - Scripts and executables open in the default plain-text editor instead of their default app, so
   editing never runs them. Local files open in place (nothing to upload). Files over 50 MB are refused.
 
+## Get Info (⌘I)
+
+Commander › Get Info… (or the context menu) shows one item's kind, size, modification date, owner
+and group; symlinks are followed.
+
+- Permissions: a read/write/execute grid for owner, group and others, plus an octal field (press
+  Return to apply it). Setuid, setgid and sticky bits are shown and kept.
+- Owner and group are editable; Apply changes only what you edited. Unknown names are refused.
+  Changing the owner usually needs root, so on most systems only the group (to one you belong to)
+  can be changed.
+- Folders: Calculate counts files, folders and bytes below it. Files: Compute shows the SHA-256.
+- Remote panes run `stat`, `chmod`, `chown`/`chgrp` and `sha256sum` (or `shasum -a 256`) over the
+  SSH connection; every name and path is quoted, never interpreted by the shell.
+
 ## Find files (⇧⌘F)
 
 Commander › Find Files… searches the active pane's folder and everything below it.
@@ -193,6 +208,4 @@ scripts/test_sshd.sh stop
 
 ## Roadmap ideas
 
-- Permissions (chmod) / owner editor, file info panel
-- Directory size calculation
 - Spanish localization

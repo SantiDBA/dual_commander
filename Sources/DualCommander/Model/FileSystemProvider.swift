@@ -25,10 +25,22 @@ protocol FileSystemProvider: Sendable {
     func fileStamp(_ path: String) async throws -> FileStamp
     /// Replaces a file's contents in place: permissions, owner and symlinks are kept.
     func writeFile(_ path: String, data: Data) async throws
+    /// Mode, owner, group, size and type of an item (symlinks followed).
+    func fileInfo(_ path: String) async throws -> FileInfo
+    func setPermissions(_ path: String, mode: Int) async throws
+    /// nil leaves that part unchanged.
+    func setOwner(_ path: String, owner: String?, group: String?) async throws
+    /// SHA-256 of a file, lowercase hex.
+    func checksum(_ path: String) async throws -> String
     func close() async
 }
 
 extension FileSystemProvider {
+    func fileInfo(_ path: String) async throws -> FileInfo { throw AppError("Get Info is not available here") }
+    func setPermissions(_ path: String, mode: Int) async throws { throw AppError("Not available here") }
+    func setOwner(_ path: String, owner: String?, group: String?) async throws { throw AppError("Not available here") }
+    func checksum(_ path: String) async throws -> String { throw AppError("Not available here") }
+
     /// One `exists` per name; remote providers override this with a single round trip.
     func existing(_ names: [String], in dir: String) async throws -> Set<String> {
         var found = Set<String>()

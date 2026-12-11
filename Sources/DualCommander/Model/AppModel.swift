@@ -766,6 +766,54 @@ final class AppModel {
         release(edit.provider)
     }
 
+    // MARK: Get Info (FEAT-5)
+
+    var infoPanel: InfoPanel?
+
+    /// Opens Get Info for the one marked or selected item of the active pane.
+    func requestInfo() {
+        let items = activePane.selectedItems
+        guard !items.isEmpty else { return }
+        guard items.count == 1 else {
+            errorMessage = "Get Info shows one item at a time; select a single item."
+            return
+        }
+        infoPanel?.cancel()
+        let panel = InfoPanel(side: active, provider: activePane.provider, item: items[0])
+        infoPanel = panel
+        panel.load()
+    }
+
+    func closeInfo() {
+        infoPanel?.cancel()
+        infoPanel = nil
+    }
+
+    /// Applies what changed: mode, then owner and/or group. Refreshes the details and the
+    /// panes showing the item's folder.
+    func applyInfo(mode: Int, owner: String, group: String) async {
+        guard let panel = infoPanel, let info = panel.info, !panel.applying else { return }
+        panel.applying = true
+        panel.error = nil
+        defer { panel.applying = false }
+        let o = owner.trimmingCharacters(in: .whitespaces), g = group.trimmingCharacters(in: .whitespaces)
+        do {
+            if mode != info.mode { try await panel.provider.setPermissions(panel.item.path, mode: mode) }
+            let newOwner = o != info.owner && !o.isEmpty ? o : nil
+            let newGroup = g != info.group && !g.isEmpty ? g : nil
+            if newOwner != nil || newGroup != nil {
+                try await panel.provider.setOwner(panel.item.path, owner: newOwner, group: newGroup)
+            }
+        } catch {
+            panel.error = error.localizedDescription
+        }
+        if let fresh = try? await panel.provider.fileInfo(panel.item.path) { panel.info = fresh }
+        let dir = PathUtil.parent(panel.item.path)
+        for pane in allPanes where pane.provider.endpointID == panel.provider.endpointID && pane.path == dir {
+            await pane.reload()
+        }
+    }
+
     // MARK: Search (FEAT-4)
 
     struct SearchRequest: Identifiable {

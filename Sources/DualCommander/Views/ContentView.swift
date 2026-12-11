@@ -103,6 +103,7 @@ struct ContentView: View {
             SyncSheet(request: r)
         }
         .searchSheet(model)
+        .infoSheet(model)
         .externalConflictPrompt(model)
         .alert("Compare Folders", isPresented: Binding(
             get: { model.compareMessage != nil },
@@ -218,6 +219,13 @@ struct FunctionBar: View {
 }
 
 extension View {
+    /// FEAT-5: the Get Info sheet.
+    func infoSheet(_ model: AppModel) -> some View {
+        sheet(item: Binding(get: { model.infoPanel }, set: { if $0 == nil { model.closeInfo() } })) { p in
+            InfoSheet(panel: p)
+        }
+    }
+
     /// FEAT-4: the Find Files sheet.
     func searchSheet(_ model: AppModel) -> some View {
         sheet(item: Binding(get: { model.searchRequest }, set: { if $0 == nil { model.closeSearch() } })) { r in

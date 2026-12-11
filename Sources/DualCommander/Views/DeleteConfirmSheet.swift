@@ -21,11 +21,14 @@ struct DeleteConfirmSheet: View {
                 Spacer()
                 if !model.activePane.provider.isRemote {
                     Button("Move to Trash", role: .destructive) { model.confirmDelete(toTrash: true); dismiss() }
+                        .fixedSize()
                 }
+                // Spanish labels are longer; never truncate a destructive button's name.
                 Button("Delete Permanently", role: .destructive) { model.confirmDelete(toTrash: false); dismiss() }
+                    .fixedSize()
             }
         }
         .padding(20)
-        .frame(width: 420)
+        .frame(minWidth: 480)
     }
 }

@@ -59,6 +59,9 @@ struct ContentView: View {
         .sheet(item: $model.s3ConnectSide) { side in
             ConnectS3Sheet(side: side)
         }
+        .sheet(item: $model.smbConnectSide) { side in
+            ConnectSMBSheet(side: side)
+        }
         .sheet(item: $model.editingConnection) { c in
             EditConnectionSheet(connection: c)
         }

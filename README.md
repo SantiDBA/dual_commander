@@ -1,7 +1,7 @@
 # Dual Commander
 
 A two-pane (Norton Commander–style) file manager for macOS, written in SwiftUI.
-Each pane can browse the local disk, a remote host over SSH/SFTP, or Amazon S3 (or an S3-compatible store).
+Each pane can browse the local disk, a remote host over SSH/SFTP, Amazon S3 (or an S3-compatible store), or an SMB share.
 
 ## Build & run
 
@@ -37,6 +37,7 @@ Requires macOS 14+ and the Xcode command-line tools. No third-party dependencies
 | ⌘⇧. | Toggle hidden files |
 | ⌘K | Connect active pane via SFTP |
 | ⇧⌘K | Connect active pane to S3 |
+| ⌥⌘K | Connect active pane to an SMB share |
 | ⌘D | Bookmark the active pane's folder |
 | ⌘T | New tab in the active pane, on the same folder and connection |
 | ⌘W | Close the active pane's tab (the window when it has a single tab) |
@@ -80,6 +81,20 @@ endpoint (MinIO and the like) through the `aws` CLI (`brew install awscli`).
   between two S3 panes of the same profile/endpoint the copy stays server-side (`aws s3 cp/mv`).
 - F3, F4, ⇧F4, Quick Look, rename, delete (permanent) and Multi-Rename work. Get Info, Find Files
   and Open in Terminal are not available on S3. The pane is restored with the session.
+
+## SMB
+
+Connect SMB… (⌥⌘K, or the pane's source menu) asks for server, share, and optionally user,
+domain, port and password, then mounts `smb://[domain;]user@server[:port]/share` with NetFS into a
+private folder (`$TMPDIR/dcmd-smb-<id>/<share>`, mode 0700) and opens it as a local pane, so every
+local feature works on it.
+
+- The password goes to macOS in memory only (never on a command line or in a file) and is not
+  saved; leave it empty to let macOS show its own sign-in dialog (which can use the Keychain).
+- A share that is already mounted (Finder, another app) is reused and never unmounted by the app.
+- Disconnect SMB Share (menu or the pane's source menu) sends every tab inside the share to its
+  home folder, unmounts it and removes the private folder. Owned shares are unmounted on quit.
+- SMB panes are not reopened with the session (the temporary mount is gone); they fall back to home.
 
 ## Tabs
 
@@ -240,6 +255,8 @@ scripts/test_sshd.sh stop
 
 The S3 tests run the real `aws` CLI against `scripts/fake_s3.py` (a standard-library fake on
 127.0.0.1) with dummy credentials in a throwaway config; they are skipped when `aws` is not installed.
+The SMB tests use a fake mounter (no real share is mounted); the only NetFS call targets
+127.0.0.1:1, where nothing listens, to check that a failure is clean and shows no UI.
 
 ## Architecture
 
@@ -255,6 +272,7 @@ The S3 tests run the real `aws` CLI against `scripts/fake_s3.py` (a standard-lib
 - `Model/Terminal.swift` — Open in Terminal: quoting, remote `cd` command, self-deleting ssh script
 - `Model/SSHProvider.swift` — SSH/SFTP provider (actor), process runner, `~/.ssh/config` host list
 - `Model/S3Provider.swift` — S3 provider over the `aws` CLI (prefix folders, markers, server-side copies), profile list
+- `Model/SMBMount.swift` — SMB share info/URL, mount table lookup, private mount point, NetFS mounter
 - `Model/PaneModel.swift`, `Model/AppModel.swift` — pane state and file operations
 - `Views/` — SwiftUI panes, function bar, SFTP connect sheet, `ViewerView` (F3 window), `EditorView` (F4 window, close guard)
 
@@ -279,6 +297,7 @@ The S3 tests run the real `aws` CLI against `scripts/fake_s3.py` (a standard-lib
 - Edit Externally watches only while the app runs; a save made after quitting, or after Stop Watching, is not uploaded. Two saves within the server's 1 s time resolution are told apart by the local copy, but a server-side change that keeps the size and the same second is not detected.
 - Sync compares by size and time only (no checksums); if both directions of a sync have failures, the error sheet shows the right → left ones.
 - S3 progress is sampled from the destination (like SFTP); a rename or move of an S3 folder copies then deletes every key, so it is not atomic and costs one request per object. No versioning, ACL, storage-class or multipart-resume controls.
+- SMB panes are not restored with the session, and a share in use (open files) cannot be unmounted until they are closed.
 - macOS asks for folder-access permission (Desktop, Documents, Downloads…) the first time a pane opens them.
 
 ## Roadmap ideas

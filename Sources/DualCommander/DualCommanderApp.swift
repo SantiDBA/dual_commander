@@ -30,7 +30,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        MainActor.assumeIsolated { model?.saveSession() }
+        MainActor.assumeIsolated {
+            model?.saveSession()
+            model?.unmountOwnedSMB()
+        }
         SSHMasterRegistry.shared.terminateAll()
         TempFiles.shared.removeOwned()
     }
@@ -151,6 +154,10 @@ struct CommanderCommands: Commands {
                 .keyboardShortcut("k", modifiers: .command)
             Button("Connect S3…") { model.beginConnectS3(side: model.active) }
                 .keyboardShortcut("k", modifiers: [.command, .shift])
+            Button("Connect SMB…") { model.beginConnectSMB(side: model.active) }
+                .keyboardShortcut("k", modifiers: [.command, .option])
+            Button("Disconnect SMB Share") { model.requestDisconnectSMB(side: model.active) }
+                .disabled(model.smbMount(containing: model.pane(model.active).path) == nil)
             Button("Bookmark This Folder") { model.addBookmark() }
                 .keyboardShortcut("d", modifiers: .command)
         }

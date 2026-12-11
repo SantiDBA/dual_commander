@@ -459,6 +459,79 @@ final class AppModel {
 
     func beginConnectS3(side: Side) { s3ConnectSide = side }
 
+    // MARK: SMB (FEAT-9c)
+
+    @ObservationIgnored var smbMounter: any SMBMounting = NetFSMounter()
+    @ObservationIgnored var smbMountTable: () -> [SMBMountEntry] = { SMBMounts.current() }
+    /// Shares opened in this session.
+    private(set) var smbMounts: [SMBMount] = []
+    /// The sheet's request; drives the Connect SMB sheet.
+    var smbConnectSide: Side?
+
+    func beginConnectSMB(side: Side) { smbConnectSide = side }
+
+    func smbMount(containing path: String) -> SMBMount? {
+        smbMounts.first { path == $0.path || path.hasPrefix($0.path.hasSuffix("/") ? $0.path : $0.path + "/") }
+    }
+
+    /// Mounts the share into a private folder (or reuses an existing mount of it) and opens it
+    /// in a local pane: an SMB folder is a local file system to the rest of the app.
+    func connectSMB(side: Side, info: SMBConnectionInfo, password: String?) async throws {
+        try info.validate()
+        let target = pane(side)
+        let mount: SMBMount
+        if let path = SMBMounts.existing(for: info, in: smbMountTable()) {
+            mount = smbMounts.first { $0.path == path } ?? SMBMount(info: info, path: path, owned: false, base: nil)
+        } else {
+            let url = try info.url()
+            let (base, point) = try SMBMounts.makeMountPoint(share: info.share)
+            let user = info.user.flatMap { $0.isEmpty ? nil : $0 }
+            do {
+                let path = try await smbMounter.mount(url, at: point, user: user,
+                                                      password: password.flatMap { $0.isEmpty ? nil : $0 })
+                mount = SMBMount(info: info, path: path, owned: true, base: base)
+            } catch {
+                SMBMounts.removeMountPoint(base: base, point: point)
+                throw error
+            }
+        }
+        if !smbMounts.contains(where: { $0.path == mount.path }) { smbMounts.append(mount) }
+        // A local tab keeps its home, so Disconnect returns there.
+        let home = target.provider.isRemote || target.provider is ArchiveProvider ? NSHomeDirectory() : target.home
+        await target.setProvider(LocalProvider(), home: home, initialPath: mount.path)
+        active = side
+    }
+
+    /// Leaves the share the pane is in: every tab inside it goes home, then an owned mount is
+    /// unmounted and its private folder removed. Shares the app did not mount stay mounted.
+    func disconnectSMB(side: Side) async throws {
+        guard let mount = smbMount(containing: pane(side).path) else {
+            throw SMBError("This pane is not inside an SMB share opened by Dual Commander.")
+        }
+        for p in allPanes where !p.provider.isRemote && smbMount(containing: p.path) == mount {
+            let home = smbMount(containing: p.home) == mount ? NSHomeDirectory() : p.home
+            await p.navigate(to: home, record: false)
+        }
+        if mount.owned {
+            try smbMounter.unmount(mount.path)
+            if let base = mount.base { SMBMounts.removeMountPoint(base: base, point: mount.path) }
+        }
+        smbMounts.removeAll { $0 == mount }
+    }
+
+    /// On quit: unmounts the shares this app mounted (best effort).
+    func unmountOwnedSMB() {
+        for m in smbMounts where m.owned {
+            try? smbMounter.unmount(m.path)
+            if let base = m.base { SMBMounts.removeMountPoint(base: base, point: m.path) }
+        }
+        smbMounts.removeAll { $0.owned }
+    }
+
+    func requestDisconnectSMB(side: Side) {
+        run("Disconnecting share…", lane: .connect) { [self] in try await disconnectSMB(side: side) }
+    }
+
     func quickConnect(side: Side, host: String) {
         let target = pane(side)
         run("Connecting to \(host)…", lane: .connect) { [self] in

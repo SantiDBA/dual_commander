@@ -169,6 +169,10 @@ struct PaneView: View {
             Divider()
             Button("Connect SFTP…") { model.connectSide = pane.side }
             Button("Connect S3…") { model.beginConnectS3(side: pane.side) }
+            Button("Connect SMB…") { model.beginConnectSMB(side: pane.side) }
+            if model.smbMount(containing: pane.path) != nil {
+                Button("Disconnect SMB Share") { model.requestDisconnectSMB(side: pane.side) }
+            }
             if !model.saved.connections.isEmpty {
                 Section("Saved connections") {
                     ForEach(model.saved.connections) { c in

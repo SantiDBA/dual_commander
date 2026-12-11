@@ -845,19 +845,27 @@ final class AppModel {
 
     private func performTransfer(_ plan: [(FileItem, TransferAction)], from src: any FileSystemProvider,
                                  to dst: any FileSystemProvider, in dir: String, move: Bool) async throws {
-        let work: [(item: FileItem, name: String, replace: Bool)] = plan.compactMap { item, action in
+        try await performTransfer(plan.map { ($0.0, $0.1, dir) }, from: src, to: dst, move: move)
+    }
+
+    /// Like the single-folder form, but each item names its own destination folder (sync).
+    private func performTransfer(_ plan: [(FileItem, TransferAction, String)], from src: any FileSystemProvider,
+                                 to dst: any FileSystemProvider, move: Bool) async throws {
+        let work: [(item: FileItem, name: String, replace: Bool, dir: String)] = plan.compactMap { item, action, dir in
             switch action {
-            case .write(let n): return (item, n, false)
-            case .replace(let n): return (item, n, true)
+            case .write(let n): return (item, n, false, dir)
+            case .replace(let n): return (item, n, true, dir)
             case .skip: return nil
             }
         }
         guard !work.isEmpty else { return }
         let items = work.map(\.item)
         let verb = move ? "Moving" : "Copying"
-        touched += PaneTouch.transfer(items, from: src.endpointID, to: dst.endpointID,
-                                      destinationDir: dir, move: move,
-                                      replaced: Set(work.filter(\.replace).map(\.name)))
+        for (dir, group) in Dictionary(grouping: work, by: \.dir) {
+            touched += PaneTouch.transfer(group.map(\.item), from: src.endpointID, to: dst.endpointID,
+                                          destinationDir: dir, move: move,
+                                          replaced: Set(group.filter(\.replace).map(\.name)))
+        }
 
         setStatus("Calculating size…")
         let sizes = try await Transfer.sizes(of: items, in: src)
@@ -875,23 +883,23 @@ final class AppModel {
         defer { ticker.cancel() }
 
         var failures: [OperationFailure] = []
-        var failedPlan: [(FileItem, TransferAction)] = []
+        var failedPlan: [(FileItem, TransferAction, String)] = []
         for (i, w) in work.enumerated() {
             try Task.checkCancellation()
             setStatus("\(verb) \(w.item.name) (\(i + 1)/\(work.count))")
             progress.beginItem(name: w.item.name, index: i, count: work.count)
-            let dest = PathUtil.join(dir, w.name)
+            let dest = PathUtil.join(w.dir, w.name)
             do {
                 // A retry may find the old item already gone.
                 if w.replace, try await dst.exists(dest) {
-                    try await dst.delete([dest], toTrash: !dst.isRemote)
+                    try await dst.delete([dest], toTrash: replaceToTrash && !dst.isRemote)
                 }
                 try await Transfer.run(item: w.item, size: sizes[i], from: src, to: dst,
                                        destination: dest, move: move, progress: progress)
             } catch {
                 if error is CancellationError || Task.isCancelled { throw CancellationError() }
                 failures.append(OperationFailure(name: w.item.name, message: error.localizedDescription))
-                failedPlan.append((w.item, w.replace ? .replace(w.name) : .write(w.name)))
+                failedPlan.append((w.item, w.replace ? .replace(w.name) : .write(w.name), w.dir))
             }
         }
         transfer = progress.snapshot()
@@ -899,8 +907,100 @@ final class AppModel {
         report = OperationReport(title: "\(move ? "Move" : "Copy") finished with \(failures.count) error(s)",
                                  failures: failures, succeeded: work.count - failures.count) { [weak self] in
             self?.run("Retrying \(failedPlan.count) item(s)…") { [weak self] in
-                try await self?.performTransfer(failedPlan, from: src, to: dst, in: dir, move: move)
+                try await self?.performTransfer(failedPlan, from: src, to: dst, move: move)
             }
+        }
+    }
+
+    // MARK: Compare and sync (FEAT-2)
+
+    /// A replaced local item goes to the Trash; tests turn this off.
+    @ObservationIgnored var replaceToTrash = true
+    /// The result of the last Compare Folders, shown in an alert.
+    var compareMessage: String?
+
+    /// Marks, in each pane, the shown items the other pane lacks or has older (by name,
+    /// size and modification time). F5 then copies them across.
+    func compareFolders() {
+        let d = FolderCompare.diff(left.items, right.items)
+        left.setMarks(names: d.leftMarks)
+        right.setMarks(names: d.rightMarks)
+        compareMessage = d.summary
+    }
+
+    enum SyncPreview: Equatable { case counting, ready(SyncPlan), failed(String) }
+
+    /// The open Synchronize sheet: options, the providers and folders it compares, and the preview.
+    struct SyncRequest: Identifiable {
+        let id = UUID()
+        var direction: SyncDirection = .both
+        var recursive = true
+        var preview: SyncPreview = .counting
+        let left: any FileSystemProvider, leftDir: String
+        let right: any FileSystemProvider, rightDir: String
+        let includeHidden: Bool
+    }
+    var syncRequest: SyncRequest?
+    private var syncPreviewTask: Task<Void, Never>?
+
+    /// Opens the Synchronize sheet for the two panes' folders. Refuses one folder inside
+    /// the other on the same endpoint: the walk would copy a folder into itself.
+    func requestSync() {
+        let l = left, r = right
+        if l.provider.endpointID == r.provider.endpointID {
+            let local = !l.provider.isRemote
+            let key: (String) -> String = { local ? Self.resolved($0) : PathUtil.normalize($0) }
+            let a = key(l.path), b = key(r.path)
+            if a == b || a.hasPrefix(b == "/" ? "/" : b + "/") || b.hasPrefix(a == "/" ? "/" : a + "/") {
+                errorMessage = a == b ? "Both panes show the same folder."
+                    : "One folder is inside the other; synchronize two separate folders."
+                return
+            }
+        }
+        syncRequest = SyncRequest(left: l.provider, leftDir: l.path, right: r.provider, rightDir: r.path,
+                                  includeHidden: l.showHidden && r.showHidden)
+        refreshSyncPreview()
+    }
+
+    func setSyncOptions(direction: SyncDirection, recursive: Bool) {
+        guard syncRequest != nil else { return }
+        syncRequest?.direction = direction
+        syncRequest?.recursive = recursive
+        refreshSyncPreview()
+    }
+
+    private func refreshSyncPreview() {
+        guard let req = syncRequest else { return }
+        syncPreviewTask?.cancel()
+        syncRequest?.preview = .counting
+        syncPreviewTask = Task { [weak self] in
+            let result: SyncPreview
+            do {
+                result = .ready(try await FolderCompare.plan(
+                    left: req.left, req.leftDir, right: req.right, req.rightDir,
+                    direction: req.direction, recursive: req.recursive, includeHidden: req.includeHidden))
+            } catch {
+                result = .failed(error.localizedDescription)
+            }
+            guard !Task.isCancelled, let self, self.syncRequest?.id == req.id else { return }
+            self.syncRequest?.preview = result
+        }
+    }
+
+    func cancelSync() {
+        syncPreviewTask?.cancel()
+        syncRequest = nil
+    }
+
+    /// Copies what the preview listed, as one job: left → right first, then right → left.
+    func confirmSync() {
+        guard let req = syncRequest, case .ready(let plan) = req.preview else { return }
+        cancelSync()
+        guard !plan.isEmpty else { return }
+        run("Synchronizing…") { [self] in
+            let steps = { (s: [SyncStep]) in s.map { ($0.item, $0.replace ? TransferAction.replace($0.item.name) : .write($0.item.name), $0.destinationDir) } }
+            try await performTransfer(steps(plan.toRight), from: req.left, to: req.right, move: false)
+            try await performTransfer(steps(plan.toLeft), from: req.right, to: req.left, move: false)
         }
     }
 

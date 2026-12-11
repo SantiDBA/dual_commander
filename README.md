@@ -37,6 +37,8 @@ Requires macOS 14+ and the Xcode command-line tools. No third-party dependencies
 | ⌘T | New tab in the active pane, on the same folder and connection |
 | ⌘W | Close the active pane's tab (the window when it has a single tab) |
 | ⇧⌘] / ⇧⌘[ | Next / previous tab of the active pane |
+| ⇧⌘C | Compare the two panes' folders (marks what differs) |
+| ⌥⌘S | Synchronize the two panes' folders |
 | Esc | Cancel the running copy/move/download |
 
 On a laptop keyboard, F-keys need `fn` unless "Use F1, F2, etc. keys as standard function keys" is enabled.
@@ -62,6 +64,19 @@ once it has more than one. Each tab keeps its own folder, selection, marks, sort
 A new tab on a remote pane reuses the same SSH connection; the connection closes when the last
 tab using it closes or switches elsewhere. Tabs are saved in the session, and restored remote tabs
 on the same server share one connection again.
+
+## Compare and synchronize
+
+- Compare Folders (⇧⌘C) matches the shown items of both panes by name. Each pane's marks are replaced
+  with what it has that the other lacks or has older; F5 then copies the marks across. Times within
+  2 s count as equal. A file on one side and a folder on the other, or equal times with different
+  sizes, are reported but never marked. Folders on both sides are not compared by time.
+- Synchronize Folders… (⌥⌘S) previews, then copies, the missing and newer items left → right,
+  right → left or both ways, optionally into subfolders present on both sides. It never deletes an
+  item that exists on only one side; an older item it replaces goes to the Trash when local. Hidden
+  items take part only when both panes show them. Copies keep their modification times, so a second
+  sync finds nothing to do. Works across local and remote panes.
+- Both panes on the same folder, or one folder inside the other, are refused.
 
 ## Saved connections and bookmarks
 
@@ -139,12 +154,12 @@ scripts/test_sshd.sh stop
 - The GNU `find` listing/size paths have only been exercised in code review, not against a live Linux host (the `perl` fallbacks are tested).
 - Remote rows cannot be dragged out to Finder yet (no file promises); drop them on a local pane instead.
 - UI is English-only (no localization yet).
+- Sync compares by size and time only (no checksums); if both directions of a sync have failures, the error sheet shows the right → left ones.
 - macOS asks for folder-access permission (Desktop, Documents, Downloads…) the first time a pane opens them.
 
 ## Roadmap ideas
 
 - Search / filter in the current folder
 - Permissions (chmod) / owner editor, file info panel
-- Folder compare / sync between panes
 - Directory size calculation
 - Spanish localization

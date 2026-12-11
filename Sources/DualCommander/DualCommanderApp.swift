@@ -132,6 +132,11 @@ struct CommanderCommands: Commands {
             Button("Switch Pane") { model.switchPane() }
                 .keyboardShortcut("\t", modifiers: .control)
             Divider()
+            Button("Compare Folders") { model.compareFolders() }
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+            Button("Synchronize Folders…") { model.requestSync() }
+                .keyboardShortcut("s", modifiers: [.command, .option])
+            Divider()
             Button("Connect SFTP…") { model.connectSide = model.active }
                 .keyboardShortcut("k", modifiers: .command)
             Button("Bookmark This Folder") { model.addBookmark() }

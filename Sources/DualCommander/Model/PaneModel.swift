@@ -255,6 +255,12 @@ final class PaneModel {
 
     func clearMarks() { marked = [] }
 
+    /// Replaces the marks with the shown items called one of `names` (Compare Folders).
+    func setMarks(names: [String]) {
+        let wanted = Set(names)
+        marked = Set(items.filter { !$0.isParent && wanted.contains($0.name) }.map(\.id))
+    }
+
     // MARK: Type-ahead
 
     private var typeBuffer = ""

@@ -99,6 +99,16 @@ struct ContentView: View {
         .sheet(item: Binding(get: { model.report }, set: { if $0 == nil { model.dismissReport() } })) { r in
             ReportSheet(report: r, retry: { model.retryFailed() }, close: { model.dismissReport() })
         }
+        .sheet(item: Binding(get: { model.syncRequest }, set: { if $0 == nil { model.cancelSync() } })) { r in
+            SyncSheet(request: r)
+        }
+        .alert("Compare Folders", isPresented: Binding(
+            get: { model.compareMessage != nil },
+            set: { if !$0 { model.compareMessage = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text((model.compareMessage ?? "") + "\nThe marked items are newer or missing on the other side; F5 copies them.")
+        }
         .alert("Open a file that can run code?", isPresented: Binding(
             get: { model.riskyOpen != nil },
             set: { if !$0 { model.riskyOpen = nil } })) {

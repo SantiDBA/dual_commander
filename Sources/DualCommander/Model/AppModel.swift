@@ -57,7 +57,9 @@ final class AppModel {
 
     /// A provider is in use while any tab shows it.
     private func isInUse(_ provider: any FileSystemProvider) -> Bool {
-        allPanes.contains { PaneModel.same($0.provider, provider) }
+        allPanes.contains { pane in
+            PaneModel.same(pane.provider, provider) || pane.archiveLevels.contains { PaneModel.same($0.provider, provider) }
+        }
             || externalEdits.contains { PaneModel.same($0.provider, provider) }
     }
 
@@ -73,7 +75,8 @@ final class AppModel {
         tabSets[side] = list
         tabCurrent[side] = i
         active = side
-        await tab.setProvider(current.provider, home: current.home, initialPath: current.path)
+        let base = current.baseLocation   // a tab opened inside an archive starts outside it
+        await tab.setProvider(base.provider, home: base.home, initialPath: base.path)
         tab.autoRefresh = current.autoRefresh
     }
 
@@ -89,6 +92,7 @@ final class AppModel {
         tabCurrent[side] = min(i, list.count - 1)
         tab.detach()
         release(tab.provider)
+        for level in tab.archiveLevels { release(level.provider) }
         return true
     }
 
@@ -552,7 +556,9 @@ final class AppModel {
             Task { await pane.goUp() }
         } else if item.isDirectory && !item.isPackage {
             Task { await pane.navigate(to: item.path) }
-        } else if pane.provider is SSHProvider {
+        } else if !item.isDirectory && !item.isSymlink && ArchiveProvider.isArchive(item.name) {
+            enterArchive(item, in: pane)
+        } else if pane.provider is SSHProvider || pane.provider is ArchiveProvider {
             if OpenSafety.isRisky(name: item.name, permissions: item.permissions) {
                 riskyOpen = (item, pane.provider)
             } else {
@@ -589,13 +595,69 @@ final class AppModel {
     /// Downloads a remote file to a private temp folder, quarantines it so Gatekeeper checks
     /// it, and opens it with its default app. The copy is removed when the app quits.
     private func downloadAndOpen(_ item: FileItem, from provider: any FileSystemProvider) {
-        guard let ssh = provider as? SSHProvider else { return }
-        run("Downloading \(item.name)…") {
-            let dir = try TempFiles.shared.makeOpenDirectory()
-            let local = dir.appendingPathComponent(item.name)
+        run("\(provider is ArchiveProvider ? "Extracting" : "Downloading") \(item.name)…") { [self] in
+            NSWorkspace.shared.open(try await localCopy(of: item, from: provider))
+        }
+    }
+
+    /// A private local copy of a remote or archived item, removed when the app quits. Files
+    /// from a server, or from a quarantined archive, are quarantined so Gatekeeper checks them.
+    func localCopy(of item: FileItem, from provider: any FileSystemProvider) async throws -> URL {
+        let dir = try TempFiles.shared.makeOpenDirectory()
+        let local = dir.appendingPathComponent(item.name)
+        switch provider {
+        case let ssh as SSHProvider:
             try await ssh.download(item.path, to: local.path)
             try Quarantine.mark(local)
-            NSWorkspace.shared.open(local)
+        case let a as ArchiveProvider:
+            let stage = try TempFiles.shared.makeStageDirectory()
+            defer { try? FileManager.default.removeItem(at: stage) }
+            let staged = try await a.extract(item.path, into: stage.path)
+            try FileManager.default.moveItem(atPath: staged, toPath: local.path)
+            if a.quarantined { try Quarantine.mark(local) }
+        default:
+            return URL(fileURLWithPath: item.path)
+        }
+        return local
+    }
+
+    // MARK: Archives (FEAT-6)
+
+    /// Remote archives larger than this are not downloaded for browsing.
+    var archiveMaxRemoteBytes: Int64 = 1024 * 1024 * 1024
+
+    /// Return on a zip or tar: browses it in the pane, read-only. Archives on a server, or
+    /// inside another archive, are browsed from a private local copy removed on leaving.
+    func enterArchive(_ item: FileItem, in pane: PaneModel) {
+        let provider = pane.provider
+        if provider is SSHProvider, item.size > archiveMaxRemoteBytes {
+            errorMessage = "Archives on a server are browsed up to "
+                + ByteCountFormatter.string(fromByteCount: archiveMaxRemoteBytes, countStyle: .file) + "."
+            return
+        }
+        run("Opening \(item.name)…") {
+            let archive: ArchiveProvider
+            switch provider {
+            case is LocalProvider:
+                archive = try await ArchiveProvider.open(item.path)
+            case let ssh as SSHProvider:
+                let dir = try TempFiles.shared.makeStageDirectory()
+                do {
+                    let local = dir.appendingPathComponent(item.name).path
+                    try await ssh.download(item.path, to: local)
+                    archive = try await ArchiveProvider.open(local, quarantined: true, ownedDirectory: dir)
+                } catch { try? FileManager.default.removeItem(at: dir); throw error }
+            case let outer as ArchiveProvider:
+                let dir = try TempFiles.shared.makeStageDirectory()
+                do {
+                    let local = try await outer.extract(item.path, into: dir.path)
+                    archive = try await ArchiveProvider.open(local, quarantined: outer.quarantined, ownedDirectory: dir)
+                } catch { try? FileManager.default.removeItem(at: dir); throw error }
+            default:
+                throw AppError("Archives cannot be opened from \(provider.title)")
+            }
+            guard PaneModel.same(pane.provider, provider) else { await archive.close(); return }
+            await pane.enterArchive(archive, from: item.path)
         }
     }
 
@@ -627,6 +689,10 @@ final class AppModel {
         }
         guard !item.isDirectory else {
             errorMessage = "\(item.name) is a package; F4 edits files only."
+            return nil
+        }
+        guard !pane.provider.isReadOnly else {
+            errorMessage = "“\(pane.provider.title)” is read-only: copy the file out to edit it."
             return nil
         }
         if let open = editors.values.first(where: {
@@ -905,6 +971,11 @@ final class AppModel {
     private func startTransfer(_ items: [FileItem], from srcProv: any FileSystemProvider,
                                to dst: PaneModel, move: Bool) -> Bool {
         let dstProv = dst.provider, dstDir = dst.path
+        if dstProv.isReadOnly { errorMessage = "“\(dstProv.title)” is read-only."; return false }
+        if move && srcProv.isReadOnly {
+            errorMessage = "“\(srcProv.title)” is read-only: copy instead of moving."
+            return false
+        }
         var items = items
         if srcProv.endpointID == dstProv.endpointID {
             let local = !dstProv.isRemote
@@ -958,7 +1029,8 @@ final class AppModel {
             quickLook = QuickLookState(urls: urls, current: urls.first)
             return
         }
-        guard let ssh = pane.provider as? SSHProvider else { return }
+        let provider = pane.provider
+        guard provider is SSHProvider || provider is ArchiveProvider else { return }
         let limit = quickLookMaxRemoteBytes
         let files = items.filter { !$0.isDirectory && $0.size <= limit }
         guard !files.isEmpty else {
@@ -967,13 +1039,10 @@ final class AppModel {
             return
         }
         run("Preparing preview…") { [weak self] in
-            let dir = try TempFiles.shared.makeOpenDirectory()
             var urls: [URL] = []
             for f in files {
-                let local = dir.appendingPathComponent(f.name)
-                try await ssh.download(f.path, to: local.path)
-                try Quarantine.mark(local)
-                urls.append(local)
+                guard let self else { return }
+                urls.append(try await self.localCopy(of: f, from: provider))
             }
             self?.quickLook = QuickLookState(urls: urls, current: urls.first)
         }

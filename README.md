@@ -19,7 +19,7 @@ Requires macOS 14+ and the Xcode command-line tools. No third-party dependencies
 | Key | Action |
 |-----|--------|
 | Tab / ⌃Tab | Switch active pane |
-| ⏎ / double-click | Open folder / open file with default app (remote files are downloaded to a temp dir first) |
+| ⏎ / double-click | Open folder / browse a zip or tar archive / open file with default app (remote files are downloaded to a temp dir first) |
 | ⌫ / ⌘↑ | Parent folder |
 | F2 | Rename |
 | F3 | View the selected file (on a folder: open it) |
@@ -164,6 +164,21 @@ Commander › Find Files… searches the active pane's folder and everything bel
 - At most 2000 matches are listed. Double-click a match, or Show in Pane, to open its folder in the
   pane with the match selected.
 
+## Archives
+
+Return (or double-click) on a `.zip`, `.jar`, `.tar`, `.tgz`/`.tar.gz`, `.tbz`/`.tbz2`/`.tar.bz2` or
+`.txz`/`.tar.xz` file browses it as a folder; the tab shows the archive's name and `..` (or ⌫) at its
+root goes back to the folder it came from, with the archive selected.
+
+- Archives are read-only: rename, delete, new folder, F4 and copying or moving into them are refused.
+  Copy (F5) extracts the selected files or folders to the other pane, local or SFTP; moving out is
+  refused (copy instead). F3, Quick Look, Get Info and opening a file work as usual.
+- The index comes from `bsdtar`; member names containing `..` are left out and extraction keeps
+  owners, ACLs, extended attributes and file flags off, so an archive cannot write outside its folder.
+- An archive on an SFTP pane is downloaded first (up to 1 GB) to a private temp folder that is removed
+  when you leave it. Files extracted from a downloaded or quarantined archive are quarantined.
+- An archive inside an archive opens the same way (it is extracted to a private temp folder first).
+
 ## Tests
 
 ```bash
@@ -182,6 +197,7 @@ scripts/test_sshd.sh stop
 - `Model/FileDocumentLoader.swift` — viewer helpers: text/binary classification, decoding, hex dump, capped local read; `TextFormat` (encoding round-trip for the editor)
 - `Model/EditorDocument.swift` — F4 document: load rules, dirty tracking, save with changed-on-disk check
 - `Model/ConnectionStore.swift` — saved connections + bookmarks (`connections.json`), `KeychainStore` for remembered passwords
+- `Model/ArchiveProvider.swift` — read-only zip/tar provider (bsdtar mtree index, safe extraction)
 - `Model/SSHProvider.swift` — SSH/SFTP provider (actor), process runner, `~/.ssh/config` host list
 - `Model/PaneModel.swift`, `Model/AppModel.swift` — pane state and file operations
 - `Views/` — SwiftUI panes, function bar, SFTP connect sheet, `ViewerView` (F3 window), `EditorView` (F4 window, close guard)

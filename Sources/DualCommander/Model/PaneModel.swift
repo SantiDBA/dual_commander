@@ -58,7 +58,9 @@ final class PaneModel {
     }
 
     /// The folder name the tab bar shows.
-    var tabTitle: String { path == "/" ? "/" : (path as NSString).lastPathComponent }
+    var tabTitle: String {
+        path == "/" ? (isInArchive ? provider.title : "/") : (path as NSString).lastPathComponent
+    }
 
     /// Two providers are the same connection when they are the same object.
     static func same(_ a: any FileSystemProvider, _ b: any FileSystemProvider) -> Bool {
@@ -162,7 +164,7 @@ final class PaneModel {
     }
 
     func goUp() async {
-        guard path != "/" else { return }
+        guard path != "/" else { await leaveArchive(); return }
         await navigate(to: PathUtil.parent(path), select: path)
     }
 
@@ -172,6 +174,57 @@ final class PaneModel {
 
     func setProvider(_ p: any FileSystemProvider, home: String, initialPath: String?) async {
         let old = provider
+        let held = archiveLevels.map(\.provider)
+        archiveLevels = []
+        swapProvider(p, home: home)
+        let start = initialPath.flatMap { $0.isEmpty ? nil : PathUtil.resolve($0, base: home, home: home) } ?? home
+        await navigate(to: start, record: false)
+        if loadError != nil && start != home { await navigate(to: home, record: false) }
+        for o in held + [old] where !Self.same(o, p) && (o.endpointID != p.endpointID || o.isRemote)
+            && !isProviderShared(o) {
+            await o.close()
+        }
+    }
+
+    // MARK: Archives (FEAT-6)
+
+    /// What the tab showed before it entered an archive (outermost first).
+    struct ArchiveLevel {
+        let provider: any FileSystemProvider
+        let home: String
+        let folder: String
+        let archivePath: String
+        let back: [String]
+        let forward: [String]
+    }
+    private(set) var archiveLevels: [ArchiveLevel] = []
+    var isInArchive: Bool { !archiveLevels.isEmpty }
+
+    /// The provider, home and folder outside every archive: what sessions and new tabs use.
+    var baseLocation: (provider: any FileSystemProvider, home: String, path: String) {
+        archiveLevels.first.map { ($0.provider, $0.home, $0.folder) } ?? (provider, home, path)
+    }
+
+    /// Shows `archive`'s root; the current provider stays open underneath.
+    func enterArchive(_ archive: any FileSystemProvider, from archivePath: String) async {
+        archiveLevels.append(ArchiveLevel(provider: provider, home: home, folder: path, archivePath: archivePath,
+                                          back: backStack, forward: forwardStack))
+        swapProvider(archive, home: "/")
+        await navigate(to: "/", record: false)
+    }
+
+    /// Back to the folder holding the archive, with the archive under the cursor.
+    func leaveArchive() async {
+        guard let level = archiveLevels.popLast() else { return }
+        let archive = provider
+        swapProvider(level.provider, home: level.home)
+        await navigate(to: level.folder, select: level.archivePath, record: false)
+        backStack = level.back
+        forwardStack = level.forward
+        if !isProviderShared(archive) { await archive.close() }
+    }
+
+    private func swapProvider(_ p: any FileSystemProvider, home: String) {
         generation += 1   // results still coming from the old provider are dropped
         provider = p
         watcher = nil
@@ -184,12 +237,6 @@ final class PaneModel {
         connectionLost = false
         backStack = []
         forwardStack = []
-        let start = initialPath.flatMap { $0.isEmpty ? nil : PathUtil.resolve($0, base: home, home: home) } ?? home
-        await navigate(to: start, record: false)
-        if loadError != nil && start != home { await navigate(to: home, record: false) }
-        if !Self.same(old, p), old.endpointID != p.endpointID || old.isRemote, !isProviderShared(old) {
-            await old.close()
-        }
     }
 
     // MARK: History
@@ -299,7 +346,8 @@ final class PaneModel {
         case \FileItem.permissions: column = .permissions
         default: column = .name
         }
-        return PaneSession(path: PathUtil.normalize(path), endpoint: provider.endpointID, sortColumn: column,
+        let base = baseLocation
+        return PaneSession(path: PathUtil.normalize(base.path), endpoint: base.provider.endpointID, sortColumn: column,
                            ascending: first?.order != .reverse, showHidden: showHidden)
     }
 
@@ -327,7 +375,7 @@ final class PaneModel {
             }
             return false
         }
-        if path != "/" { list.insert(FileItem.parentEntry(of: path), at: 0) }
+        if path != "/" || isInArchive { list.insert(FileItem.parentEntry(of: path), at: 0) }
         items = list
     }
 }

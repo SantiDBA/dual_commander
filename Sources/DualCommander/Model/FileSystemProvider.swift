@@ -8,6 +8,8 @@ protocol FileSystemProvider: Sendable {
     var endpointID: String { get }
     var title: String { get }
     var isRemote: Bool { get }
+    /// Nothing can be written (archives, FEAT-6); defaults to false.
+    var isReadOnly: Bool { get }
 
     func homeDirectory() async throws -> String
     func list(_ path: String) async throws -> [FileItem]
@@ -40,6 +42,7 @@ extension FileSystemProvider {
     func setPermissions(_ path: String, mode: Int) async throws { throw AppError("Not available here") }
     func setOwner(_ path: String, owner: String?, group: String?) async throws { throw AppError("Not available here") }
     func checksum(_ path: String) async throws -> String { throw AppError("Not available here") }
+    var isReadOnly: Bool { false }
 
     /// One `exists` per name; remote providers override this with a single round trip.
     func existing(_ names: [String], in dir: String) async throws -> Set<String> {
@@ -62,6 +65,7 @@ enum Transfer {
         if item.isSymlink { return 0 }
         if !item.isDirectory { return item.size }
         if let ssh = provider as? SSHProvider { return try await ssh.treeSize(item.path) }
+        if let a = provider as? ArchiveProvider { return a.treeSize(item.path) }
         let path = item.path
         return await Task.detached { LocalCopier.treeSize(path) }.value
     }
@@ -70,6 +74,7 @@ enum Transfer {
     static func summary(of items: [FileItem], in provider: any FileSystemProvider) async throws -> TreeSummary {
         let paths = items.map(\.path)
         if let ssh = provider as? SSHProvider { return try await ssh.treeSummary(paths) }
+        if let a = provider as? ArchiveProvider { return a.treeSummary(paths) }
         return await Task.detached { LocalCopier.treeSummary(paths) }.value
     }
 
@@ -115,6 +120,12 @@ enum Transfer {
     private static func transfer(item: FileItem, size: Int64, from src: any FileSystemProvider,
                                  to dst: any FileSystemProvider, destination: String, move: Bool,
                                  progress: TransferProgress) async throws {
+        if dst.isReadOnly { throw AppError("“\(dst.title)” is read-only.") }
+        if let a = src as? ArchiveProvider {
+            try await extract(item, size: size, from: a, to: dst, destination: destination, move: move,
+                              progress: progress)
+            return
+        }
         if src.endpointID == dst.endpointID {
             switch src {
             case is LocalProvider:
@@ -184,6 +195,38 @@ enum Transfer {
     }
 
     private static func localSize(_ path: String) -> Int64? { LocalCopier.treeSize(path) }
+
+    /// FEAT-6: an archive member is extracted to a private stage, then moved into a local
+    /// folder or uploaded. Each leg is half the bar when it uploads.
+    private static func extract(_ item: FileItem, size: Int64, from a: ArchiveProvider,
+                                to dst: any FileSystemProvider, destination: String, move: Bool,
+                                progress: TransferProgress) async throws {
+        if move { throw AppError("“\(a.title)” is read-only: copy instead of moving.") }
+        guard dst is LocalProvider || dst is SSHProvider else {
+            throw AppError("Unsupported transfer between \(a.title) and \(dst.title)")
+        }
+        let stage = try TempFiles.shared.makeStageDirectory()
+        defer { try? FileManager.default.removeItem(at: stage) }
+        let upload = dst is SSHProvider
+        let staged = stage.appendingPathComponent(String(PathUtil.normalize(item.path).dropFirst())).path
+        var local = ""
+        try await polling(progress, schedule: sampleSchedule(remote: false, directory: item.isDirectory),
+                          sample: { localSize(staged) }, map: { upload ? $0 / 2 : $0 }) {
+            local = try await a.extract(item.path, into: stage.path)
+        }
+        if a.quarantined { try Quarantine.mark(URL(fileURLWithPath: local)) }
+        if let d = dst as? SSHProvider {
+            let dir = item.isDirectory && !item.isSymlink
+            try await polling(progress, schedule: sampleSchedule(remote: true, directory: dir),
+                              sample: remoteSampler(d, destination, directory: dir),
+                              map: { size / 2 + $0 / 2 }) {
+                try await d.upload(local, to: destination)
+            }
+        } else {
+            let from = local
+            try await blocking(progress) { try LocalCopier.move(from, to: destination, progress: progress) }
+        }
+    }
 
     /// tar extracts under the source name, so a renamed target, or a host without tar, stages.
     private static func canStream(_ item: FileItem, from s: SSHProvider, to d: SSHProvider,

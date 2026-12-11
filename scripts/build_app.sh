@@ -4,8 +4,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 APP=build/DualCommander.app
-swift build -c release
-BIN="$(swift build -c release --show-bin-path)/DualCommander"
+# ARCH=arm64 or ARCH=x86_64 builds for that CPU only (release downloads); unset = this Mac.
+ARCH_FLAGS=()
+if [[ -n "${ARCH:-}" ]]; then ARCH_FLAGS=(--arch "$ARCH"); fi
+swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"}
+BIN="$(swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --show-bin-path)/DualCommander"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

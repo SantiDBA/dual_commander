@@ -580,8 +580,12 @@ actor SSHProvider: FileSystemProvider {
         try await checked("mkdir \(sq(path))")
     }
 
+    /// `mv` would overwrite an existing file or move into an existing folder, so an existing
+    /// target (or a dangling symlink) is refused first.
     func rename(_ from: String, to: String) async throws {
-        try await checked("mv \(sq(from)) \(sq(to))")
+        let taken = "“\((to as NSString).lastPathComponent)” already exists."
+        try await checked("if [ -e \(sq(to)) ] || [ -L \(sq(to)) ]; then echo \(sq(taken)) >&2; exit 1; fi; "
+                          + "mv -- \(sq(from)) \(sq(to))")
     }
 
     /// Remote `cp -Rp`. Cancelling the task kills the remote `cp` (its PID is

@@ -104,6 +104,7 @@ struct ContentView: View {
         }
         .searchSheet(model)
         .infoSheet(model)
+        .bulkRenameSheet(model)
         .externalConflictPrompt(model)
         .alert("Compare Folders", isPresented: Binding(
             get: { model.compareMessage != nil },
@@ -219,6 +220,13 @@ struct FunctionBar: View {
 }
 
 extension View {
+    /// FEAT-8: the Multi-Rename sheet.
+    func bulkRenameSheet(_ model: AppModel) -> some View {
+        sheet(item: Binding(get: { model.bulkRename }, set: { if $0 == nil { model.closeBulkRename() } })) { r in
+            BulkRenameSheet(request: r)
+        }
+    }
+
     /// FEAT-5: the Get Info sheet.
     func infoSheet(_ model: AppModel) -> some View {
         sheet(item: Binding(get: { model.infoPanel }, set: { if $0 == nil { model.closeInfo() } })) { p in

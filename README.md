@@ -21,7 +21,8 @@ Requires macOS 14+ and the Xcode command-line tools. No third-party dependencies
 | Tab / ⌃Tab | Switch active pane |
 | ⏎ / double-click | Open folder / browse a zip or tar archive / open file with default app (remote files are downloaded to a temp dir first) |
 | ⌫ / ⌘↑ | Parent folder |
-| F2 | Rename |
+| F2 | Rename (with several items marked/selected: Multi-Rename) |
+| ⇧F2 | Multi-Rename the marked/selected items by mask, find/replace and case, with a preview |
 | F3 | View the selected file (on a folder: open it) |
 | F4 | Edit the selected text file (on a folder: open it) |
 | ⇧F4 | Edit the selected file in another app; remote saves are uploaded back |
@@ -180,6 +181,23 @@ root goes back to the folder it came from, with the archive selected.
   when you leave it. Files extracted from a downloaded or quarantined archive are quarantined.
 - An archive inside an archive opens the same way (it is extracted to a private temp folder first).
 
+## Multi-Rename (⇧F2)
+
+Commander › Multi-Rename… (or F2 with several items marked/selected) renames them all by one rule
+and shows every old → new name before anything changes.
+
+- Mask: `[N]` name without extension, `[E]` extension with its dot (folders have none), `[C]` a
+  counter (start, step, digits); other text is kept. The default `[N][E]` keeps the name.
+- Find/replace is applied to the masked name: plain text, or a regular expression with `$1`
+  groups; optionally ignoring case. Then the case change (lowercase, UPPERCASE, Title Case before
+  the extension).
+- Rename stays disabled while any new name is invalid, longer than 255 bytes, given to two items,
+  or already used by another item in the folder (hidden ones included). Names are compared ignoring
+  case, as macOS volumes do.
+- Swaps (a ↔ b) and case-only changes go through a temporary name. Every step checks its target is
+  free, so nothing is overwritten. If a rename fails, the ones already done are undone and the
+  error is shown. Works the same on SFTP panes; archives are refused.
+
 ## Open in Terminal (⌥⌘T)
 
 Commander › Open in Terminal (or the context menu) opens a Terminal window in the active pane's
@@ -211,6 +229,7 @@ scripts/test_sshd.sh stop
 - `Model/EditorDocument.swift` — F4 document: load rules, dirty tracking, save with changed-on-disk check
 - `Model/ConnectionStore.swift` — saved connections + bookmarks (`connections.json`), `KeychainStore` for remembered passwords
 - `Model/ArchiveProvider.swift` — read-only zip/tar provider (bsdtar mtree index, safe extraction)
+- `Model/BulkRename.swift` — Multi-Rename: rule (mask, find/replace, case), preview checks, two-phase rename with undo
 - `Model/Terminal.swift` — Open in Terminal: quoting, remote `cd` command, self-deleting ssh script
 - `Model/SSHProvider.swift` — SSH/SFTP provider (actor), process runner, `~/.ssh/config` host list
 - `Model/PaneModel.swift`, `Model/AppModel.swift` — pane state and file operations
@@ -232,6 +251,7 @@ scripts/test_sshd.sh stop
 - Remote rows cannot be dragged out to Finder yet (no file promises); drop them on a local pane instead.
 - Find Files collects every match before listing them, and unreadable remote folders are skipped silently. Remote content search ignores case the way the host's `grep -i` does, which may also fold non-ASCII letters.
 - UI is English-only (no localization yet).
+- Multi-Rename compares names ignoring case even on case-sensitive servers, so `a` and `A` count as a collision there too.
 - Open in Terminal always uses Terminal.app, and the remote `cd … || …; exec "$SHELL" -l` line needs a POSIX-like login shell on the server (fish or csh may not run it).
 - Edit Externally watches only while the app runs; a save made after quitting, or after Stop Watching, is not uploaded. Two saves within the server's 1 s time resolution are told apart by the local copy, but a server-side change that keeps the size and the same second is not detected.
 - Sync compares by size and time only (no checksums); if both directions of a sync have failures, the error sheet shows the right → left ones.

@@ -106,6 +106,8 @@ struct CommanderCommands: Commands {
                 .keyboardShortcut("c", modifiers: [.command, .option])
             Button("Rename…") { model.requestRename() }
                 .keyboardShortcut(.function(2), modifiers: [])
+            Button("Multi-Rename…") { Task { await model.requestBulkRename() } }
+                .keyboardShortcut(.function(2), modifiers: .shift)
             Button("Copy to Other Pane") { model.copySelection() }
                 .keyboardShortcut(.function(5), modifiers: [])
             Button("Move to Other Pane") { model.moveSelection() }

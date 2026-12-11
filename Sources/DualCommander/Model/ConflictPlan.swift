@@ -74,5 +74,6 @@ struct OperationReport: Identifiable {
     let title: String
     let failures: [OperationFailure]
     let succeeded: Int
-    let retry: @MainActor () -> Void
+    /// nil when retrying makes no sense (the sheet then offers Close only).
+    var retry: (@MainActor () -> Void)? = nil
 }

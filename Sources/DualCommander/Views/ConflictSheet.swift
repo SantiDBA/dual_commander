@@ -59,7 +59,7 @@ struct ConflictSheet: View {
     }
 }
 
-/// Lists what an operation could not do, with Retry Failed.
+/// Lists what an operation could not do, with Retry Failed when the operation allows it.
 struct ReportSheet: View {
     let report: OperationReport
     let retry: () -> Void
@@ -79,7 +79,9 @@ struct ReportSheet: View {
             HStack {
                 Spacer()
                 Button("Close", action: close).keyboardShortcut(.cancelAction)
-                Button("Retry Failed", action: retry).keyboardShortcut(.defaultAction)
+                if report.retry != nil {
+                    Button("Retry Failed", action: retry).keyboardShortcut(.defaultAction)
+                }
             }
         }
         .padding(20)

@@ -1336,11 +1336,13 @@ final class AppModel {
 
     /// Items that failed in the last operation that had failures; shown with Retry.
     private(set) var report: OperationReport?
+    /// FEAT-8: the open Multi-Rename sheet.
+    var bulkRename: BulkRenameRequest?
 
     func retryFailed() {
         guard let r = report else { return }
         report = nil
-        r.retry()
+        r.retry?()
     }
 
     func dismissReport() { report = nil }
@@ -1474,6 +1476,7 @@ final class AppModel {
     }
 
     func requestRename() {
+        if activePane.selectedItems.count > 1 { Task { await requestBulkRename() }; return }
         guard let item = activePane.selectedItems.first, activePane.selectedItems.count == 1 else { return }
         renameTarget = item
         promptText = item.name
@@ -1492,6 +1495,51 @@ final class AppModel {
             touched += PaneTouch.removal([item.path], on: pane.provider.endpointID)
             try await pane.provider.rename(item.path, to: dest)
             pane.selection = [dest]
+        }
+    }
+
+    // MARK: Multi-Rename (FEAT-8)
+
+    /// Opens Multi-Rename for the marked/selected items. The folder is listed again so names
+    /// the pane hides (hidden files, a filter) still count as collisions.
+    func requestBulkRename() async {
+        let pane = activePane
+        let items = pane.selectedItems
+        guard !items.isEmpty else { return }
+        guard !pane.provider.isReadOnly else {
+            errorMessage = "“\(pane.provider.title)” is read-only: nothing in it can be renamed."
+            return
+        }
+        do {
+            let folders = Set(items.map { PathUtil.parent($0.path) })
+            var names: [String] = []
+            for folder in folders { names += try await pane.provider.list(folder).filter { !$0.isParent }.map(\.name) }
+            bulkRename = BulkRenameRequest(pane: pane, items: items, existing: names)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func closeBulkRename() { bulkRename = nil }
+
+    /// Renames what the preview shows; failures (and what was undone) go to the report sheet.
+    func applyBulkRename() {
+        guard let request = bulkRename else { return }
+        let preview = request.preview
+        guard preview.canApply else { return }
+        bulkRename = nil
+        let pane = request.pane
+        let rows = preview.rows.filter(\.changed)
+        let pairs = rows.map { ($0.item.path, PathUtil.join(PathUtil.parent($0.item.path), $0.newName)) }
+        let kept = preview.rows.filter { !$0.changed }.map(\.item.path)
+        run("Renaming \(pairs.count) item(s)…") { [self] in
+            touched += PaneTouch.removal(pairs.map(\.0), on: pane.provider.endpointID)
+            let result = await BulkRename.perform(pairs.map { (from: $0.0, to: $0.1) }, on: pane.provider)
+            pane.clearMarks()
+            pane.selection = Set(result.renamed.map(\.to) + kept + (result.renamed.isEmpty ? pairs.map(\.0) : []))
+            guard !result.failures.isEmpty else { return }
+            report = OperationReport(title: "Rename finished with \(result.failures.count) error(s)",
+                                     failures: result.failures, succeeded: result.renamed.count)
         }
     }
 

@@ -83,7 +83,7 @@ The review found:
 | ID | Task | Acceptance criteria | Status |
 |----|------|---------------------|--------|
 | SEC-1 | Quarantine downloads | unit: mark sets xattr on file + nested items; integration: SFTP download is quarantined | done (0bd89e2) |
-| SEC-2 | Confirm risky remote open | unit: classifier (extensions, exec bit, folders/packages); manual: alert, Cancel default | done (0bd89e2); manual alert check pending |
+| SEC-2 | Confirm risky remote open | unit: classifier (extensions, exec bit, folders/packages); manual: alert, Cancel default | done (0bd89e2); alert checked in the app 2026-12-11 (archive wording fix 31f39ed) |
 | SEC-3 | Control chars in names | unit: validName + sftp quoting reject `\n`/`\r`/`\0`/DEL; integration: transfer of such a name fails with a clear error and runs nothing | done (0bd89e2) |
 | SEC-4 | Password via one-shot FIFO | unit: first reader gets secret, second fails, finish() without reader returns and unlinks | done (b866e8a) |
 | SEC-5 | Host-key fingerprint prompt | integration: unknown → handler gets fingerprint == `ssh-keygen -lf` of host key; reject → error, file unchanged; accept → saved, 2nd connect no prompt; changed key → "changed" error | done (13349f6) |
@@ -99,21 +99,21 @@ The review found:
 | PERF-5 | Local list single lstat | unit: same results; one stat per entry | done (d23c190) |
 | PERF-6 | Reload only affected panes | unit: ops reload panes on touched endpoint/dirs only | done (600b285) |
 | PERF-7 | Non-blocking Shell.run | handlers instead of blocked GCD threads; suite green | done (a6f9ab0) |
-| USE-1 | Operation queue | a copy started during another is queued and shown; connect/navigate not blocked | done (994d7c2); manual queue check in the app pending |
-| USE-2 | Per-item conflicts | Replace / Skip / Keep both / Replace if newer, apply to all | done (17c37cc); manual sheet check in the app pending |
-| USE-3 | Continue on error + summary | failed items listed at the end with Retry | done (921f4b5, fix 9bd45d2); manual sheet check in the app pending |
+| USE-1 | Operation queue | a copy started during another is queued and shown; connect/navigate not blocked | done (994d7c2); checked in the app 2026-12-11 ("1 queued" during a 2 GB cross-volume copy) |
+| USE-2 | Per-item conflicts | Replace / Skip / Keep both / Replace if newer, apply to all | done (17c37cc); sheet checked in the app 2026-12-11 |
+| USE-3 | Continue on error + summary | failed items listed at the end with Retry | done (921f4b5, fix 9bd45d2); report + Retry checked in the app 2026-12-11 |
 | USE-4 | Commander-style marking | Insert/Space mark, +/- by pattern, ⌘A, * invert | done (fdb24e5) |
 | USE-5 | Type-ahead + quick filter | typing jumps; filter field narrows the list | done (e50fc5c) |
 | USE-6 | Back/forward history | ⌘[ / ⌘] per pane | done (45290b5) |
 | USE-7 | Breadcrumb path bar | clickable components | done (d095b86) |
 | USE-8 | Restore session | panes reopen at last path/connection, sort kept | done (4397287); remote reconnect not run in the app (would write the real known_hosts) |
 | USE-9 | Auto-refresh | FSEvents for local; refresh remote on app activation | done (ef058ac); remote activation refresh checked by unit test only |
-| USE-10 | Drag & drop | between panes and with Finder | done (dc06e82); real drag in the app pending (screen was locked) |
-| USE-11 | Quick Look + Copy Path | ⌘Y previews (Space is marks, see USE-4); context menu copies path | done (15f03ad); in-app panel check pending (screen locked) |
-| USE-12 | Edit saved connections | edit sheet; identity file and jump host fields | done (ebe60d1); in-app sheet check pending (screen locked) |
-| USE-13 | Connection lost + reconnect | dead master detected, Reconnect offered | done (971a2f7); in-app button check pending (screen locked) |
-| USE-14 | Delete confirmation detail | recursive delete shows item count / size | done (c683b48); live alert update check pending (screen locked) |
-| FEAT-1 | Tabs per pane | ⌘T/⌘W/⇧⌘[ ]; each tab keeps folder, selection, history; remote tabs share one SSH connection; tabs survive restart | done (9a09e32); tab bar, focus and ⌘W routing check pending (screen locked) |
+| USE-10 | Drag & drop | between panes and with Finder | done (dc06e82); real drag still pending (synthetic CGEvent drags never start an AppKit drag session; needs a hand drag) |
+| USE-11 | Quick Look + Copy Path | ⌘Y previews (Space is marks, see USE-4); context menu copies path | done (15f03ad); panel checked in the app 2026-12-11 |
+| USE-12 | Edit saved connections | edit sheet; identity file and jump host fields | done (ebe60d1); sheet checked in the app 2026-12-11 with a seeded connection |
+| USE-13 | Connection lost + reconnect | dead master detected, Reconnect offered | done (971a2f7); in-app check blocked (a connect would write the real known_hosts) |
+| USE-14 | Delete confirmation detail | recursive delete shows item count / size | done (c683b48); live total checked in the app 2026-12-11 (needed sheet fix b815802) |
+| FEAT-1 | Tabs per pane | ⌘T/⌘W/⇧⌘[ ]; each tab keeps folder, selection, history; remote tabs share one SSH connection; tabs survive restart | done (9a09e32); tab bar, focus and ⌘W checked in the app 2026-12-11 |
 | FEAT-2 | Compare & sync folders | Compare marks, per pane, items the other lacks or has older (name, size, mtime ±2 s); conflicts never marked; Sync previews then copies missing/newer one or both ways, optionally recursive, never deletes; same/nested folders refused; works local↔remote; a second sync is empty | done (e9d7072) |
 | FEAT-3 | External edit with auto upload | ⇧F4 downloads to a private copy and opens it (scripts in a text editor); every save uploads back; a server change asks before overwriting; stop watching ends uploads; local files open in place; folders and >50 MB refused | done (b3e73e2) |
 | FEAT-4 | Recursive search | ⇧⌘F searches the active folder recursively by case-insensitive name glob (plain text = substring) and optional contents; hidden items and their contents skipped unless asked; binary files skipped; local walk never follows symlinks or enters packages; remote = one quoted `find`/`grep` with the same results as local; capped at 2000; Stop cancels; a hit opens its folder with the item selected | done (09c4aef) |
@@ -209,6 +209,12 @@ The review found:
 - FEAT-9c (2e73381): RED = `SMBTests` did not compile (`SMBConnectionInfo`, `SMBMounting`, `smbMounter` missing); first GREEN run failed 2/11 because connect replaced the tab's home with the real `~`, fixed by keeping a local tab's home. GREEN 12/12: validate/URL encoding (no password), mount-table matching (user/domain/case/percent), getfsstat read, real NetFS against 127.0.0.1:1 fails without UI and leaves the mount point empty, fake-mounter connect (0700 private base under `$TMPDIR`, pane local at the mount), disconnect (tabs home, unmount, folder removed), reuse of an existing mount never unmounted, failed mount cleans up, invalid info never reaches the mounter, quit unmounts owned only, disconnect outside a share errors. Full suite 322 tests, 0 failures, 76.8 s. Pending manual check: Connect SMB to a real share (password and macOS dialog paths), Disconnect while a file is open.
 - FEAT-10 (5cfeca8): RED = `LocalizationTests` failed (no `Localization/` table, enum `labelKey` missing). GREEN 7/7: table parses, every scanned UI string + enum label has a Spanish entry, no stale entries, format specifiers agree, the es bundle resolves keys ("%lld queued" → "3 en cola"), English is the default without a table, the build script ships both lproj. Built app checked with window screenshots under `-AppleLanguages '(en)'` and `'(es)'` (headers, function bar, status bar, source menu). Full suite 329 tests, 0 failures, 71.3 s. Pending manual check: the sheets/alerts in Spanish on a real session.
 - All tasks done; the feature is closed.
+- Manual UI pass (2026-12-11), built app driven by keyboard/AX on `/tmp/dc-ui` only, window screenshots:
+  - Passed: SEC-2 alert (Cancel default; Esc), USE-1 queue ("1 queued" + live progress, both 2 GB copies byte-identical via `cmp`), USE-2 conflict sheet, USE-3 report + Retry Failed (unreadable file, then fixed perms → copied), USE-11 Quick Look, USE-12 edit sheet (all fields), USE-14 live total, FEAT-1 tabs, FEAT-2 compare + sync sheet, FEAT-4 find, FEAT-5 Get Info, FEAT-6 zip browsing, FEAT-8 Multi-Rename, FEAT-10 Spanish UI.
+  - Bugs found and fixed with tests: 6a9a7d1 progress bar stayed after a finished copy; b815802 delete total never appeared (alert froze its message → sheet); 31f39ed risky-open message said "server" inside an archive, and F7/F2/F8 opened dialogs in a read-only archive; d740ca5 Spanish delete buttons truncated.
+  - Not run: USE-10 (synthetic drag does not start a drag session; needs a hand drag), USE-13 and FEAT-3 (an in-app connect writes the real `~/.ssh/known_hosts`; no override in the app), FEAT-7 (launches Terminal).
+  - Nits left: status bar "1 items" (no singular); Password picker offers Keep/Remove with no stored password; delete title/message stay English in Spanish.
+  - Full suite: 333 tests, 0 failures, about 74 s.
 
 ## Log
 - 2026-12-10: doc created from the product review.
@@ -231,3 +237,4 @@ The review found:
 - 2026-12-11: FEAT-9b done (f1bd516): Use sudo on SSH connections via `sudo -n` only, probe + clear NOPASSWD error, `?sudo` endpoint.
 - 2026-12-11: FEAT-9c done (2e73381): Connect SMB via NetFS into a private 0700 folder, local pane, reuse existing mounts, Disconnect + unmount on quit.
 - 2026-12-11: FEAT-10 done (5cfeca8): English + Spanish, follows macOS language order; feature closed.
+- 2026-12-11: manual UI pass; fixes 6a9a7d1, b815802, 31f39ed, d740ca5; USE-10, USE-13, FEAT-3, FEAT-7 remain manual.

@@ -621,6 +621,32 @@ final class AppModel {
         return local
     }
 
+    // MARK: Terminal (FEAT-7)
+
+    /// Runs `/usr/bin/open` with these arguments (tests record them instead).
+    @ObservationIgnored
+    var openCommand: ([String]) async throws -> Void = { args in
+        let r = try await Shell.run("/usr/bin/open", args)
+        guard r.status == 0 else { throw AppError("Cannot open Terminal: \(r.stderrTrimmed)") }
+    }
+
+    /// ⌥⌘T: Terminal in the active pane's folder (inside an archive: the folder holding it).
+    func openTerminal() async {
+        let base = activePane.baseLocation
+        do {
+            if base.provider is LocalProvider {
+                try await openCommand(["-a", TerminalLauncher.app, base.path])
+            } else if let ssh = base.provider as? SSHProvider {
+                let script = try TerminalLauncher.writeScript(await ssh.terminalArguments(path: base.path))
+                try await openCommand(["-a", TerminalLauncher.app, script.path])
+            } else {
+                throw AppError("Open in Terminal is not available for \(base.provider.title).")
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     // MARK: Archives (FEAT-6)
 
     /// Remote archives larger than this are not downloaded for browsing.

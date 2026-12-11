@@ -385,6 +385,7 @@ struct PaneView: View {
             Divider()
             Button("Get Info… (⌘I)") { model.active = pane.side; model.requestInfo() }.disabled(items.count != 1)
             Button("Copy Path (⌥⌘C)") { model.copyPaths(items.sorted { $0.name < $1.name }) }
+            Button("Open in Terminal (⌥⌘T)") { model.active = pane.side; Task { await model.openTerminal() } }
             if !pane.provider.isRemote, items.count == 1 {
                 Button("Reveal in Finder") { model.revealInFinder(items[0]) }
             }

@@ -219,6 +219,13 @@ actor SSHProvider: FileSystemProvider {
 
     func connect() async throws { try await ensureMaster() }
 
+    /// FEAT-7: an interactive ssh session in `path`, as a new connection (not the app's
+    /// multiplexed one, so it survives the app) with the same host-key policy and route.
+    func terminalArguments(path: String) -> [String] {
+        [Self.ssh, "-t", "-o", "ControlPath=none", "-o", "ControlMaster=no"] + hostKeyOptions + commonOptions
+            + ["--", info.host, TerminalLauncher.remoteCommand(cd: path)]
+    }
+
     /// True once a working master ended; cleared by `reconnect()`.
     private(set) var isConnectionLost = false
     private var everConnected = false

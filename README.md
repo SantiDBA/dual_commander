@@ -27,6 +27,7 @@ Requires macOS 14+ and the Xcode command-line tools. No third-party dependencies
 | ⇧F4 | Edit the selected file in another app; remote saves are uploaded back |
 | ⌘Y | Quick Look the marked/selected items (remote files up to 50 MB are downloaded first, quarantined) |
 | ⌥⌘C | Copy the full paths of the marked/selected items (also in the context menu) |
+| ⌥⌘T | Open Terminal in the active pane's folder (SFTP panes: an ssh session there) |
 | F5 | Copy selection to the other pane |
 | F6 | Move selection to the other pane |
 | F7 | New folder |
@@ -179,6 +180,18 @@ root goes back to the folder it came from, with the archive selected.
   when you leave it. Files extracted from a downloaded or quarantined archive are quarantined.
 - An archive inside an archive opens the same way (it is extracted to a private temp folder first).
 
+## Open in Terminal (⌥⌘T)
+
+Commander › Open in Terminal (or the context menu) opens a Terminal window in the active pane's
+folder; inside an archive it opens the folder that holds the archive.
+
+- On an SFTP pane it starts `ssh -t` to the same server with the pane's user, port, key and jump
+  host, enters the folder and runs your login shell. It is a new connection with the same host-key
+  checking as the pane (an unknown key is refused), so it keeps running after the app quits; a
+  password connection asks for the password in Terminal.
+- The ssh command is written to a private, owner-only `.command` script that deletes itself when
+  Terminal runs it. Every argument, and the remote folder, is single-quoted, never interpreted.
+
 ## Tests
 
 ```bash
@@ -198,6 +211,7 @@ scripts/test_sshd.sh stop
 - `Model/EditorDocument.swift` — F4 document: load rules, dirty tracking, save with changed-on-disk check
 - `Model/ConnectionStore.swift` — saved connections + bookmarks (`connections.json`), `KeychainStore` for remembered passwords
 - `Model/ArchiveProvider.swift` — read-only zip/tar provider (bsdtar mtree index, safe extraction)
+- `Model/Terminal.swift` — Open in Terminal: quoting, remote `cd` command, self-deleting ssh script
 - `Model/SSHProvider.swift` — SSH/SFTP provider (actor), process runner, `~/.ssh/config` host list
 - `Model/PaneModel.swift`, `Model/AppModel.swift` — pane state and file operations
 - `Views/` — SwiftUI panes, function bar, SFTP connect sheet, `ViewerView` (F3 window), `EditorView` (F4 window, close guard)
@@ -218,6 +232,7 @@ scripts/test_sshd.sh stop
 - Remote rows cannot be dragged out to Finder yet (no file promises); drop them on a local pane instead.
 - Find Files collects every match before listing them, and unreadable remote folders are skipped silently. Remote content search ignores case the way the host's `grep -i` does, which may also fold non-ASCII letters.
 - UI is English-only (no localization yet).
+- Open in Terminal always uses Terminal.app, and the remote `cd … || …; exec "$SHELL" -l` line needs a POSIX-like login shell on the server (fish or csh may not run it).
 - Edit Externally watches only while the app runs; a save made after quitting, or after Stop Watching, is not uploaded. Two saves within the server's 1 s time resolution are told apart by the local copy, but a server-side change that keeps the size and the same second is not detected.
 - Sync compares by size and time only (no checksums); if both directions of a sync have failures, the error sheet shows the right → left ones.
 - macOS asks for folder-access permission (Desktop, Documents, Downloads…) the first time a pane opens them.

@@ -135,6 +135,8 @@ struct CommanderCommands: Commands {
                 .keyboardShortcut("f", modifiers: [.command, .shift])
             Button("Get Info…") { model.requestInfo() }
                 .keyboardShortcut("i", modifiers: .command)
+            Button("Open in Terminal") { Task { await model.openTerminal() } }
+                .keyboardShortcut("t", modifiers: [.command, .option])
             Button("Switch Pane") { model.switchPane() }
                 .keyboardShortcut("\t", modifiers: .control)
             Divider()

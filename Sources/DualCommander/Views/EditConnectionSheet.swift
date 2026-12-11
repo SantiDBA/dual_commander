@@ -43,6 +43,7 @@ struct EditConnectionSheet: View {
     @State private var path: String
     @State private var identity: String
     @State private var jump: String
+    @State private var sudo: Bool
     @State private var passwordMode = PasswordMode.keep
     @State private var password = ""
     @State private var error: String?
@@ -56,6 +57,7 @@ struct EditConnectionSheet: View {
         _path = State(initialValue: c.initialPath ?? "")
         _identity = State(initialValue: c.identityFile ?? "")
         _jump = State(initialValue: c.jumpHost ?? "")
+        _sudo = State(initialValue: c.sudo ?? false)
     }
 
     var body: some View {
@@ -69,6 +71,8 @@ struct EditConnectionSheet: View {
                 TextField("Start path", text: $path, prompt: Text("home directory"))
                 IdentityFileField(path: $identity)
                 TextField("Jump host", text: $jump, prompt: Text("[user@]host[:port], keys / agent only"))
+                Toggle("Use sudo (passwordless sudo -n only)", isOn: $sudo)
+                    .help("Runs every command and the sftp server as root through sudo -n. Needs NOPASSWD in sudoers; a password is never sent.")
                 Picker("Password", selection: $passwordMode) {
                     ForEach(PasswordMode.allCases) { m in
                         Text(m.rawValue).tag(m)
@@ -107,6 +111,7 @@ struct EditConnectionSheet: View {
         c.initialPath = path
         c.identityFile = identity
         c.jumpHost = jump
+        c.sudo = sudo ? true : nil
         let change: AppModel.PasswordChange
         switch passwordMode {
         case .keep: change = .keep

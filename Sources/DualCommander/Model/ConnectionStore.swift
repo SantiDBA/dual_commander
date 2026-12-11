@@ -12,10 +12,12 @@ struct SavedConnection: Codable, Identifiable, Hashable, Sendable {
     var hasPassword: Bool
     var identityFile: String? = nil
     var jumpHost: String? = nil
+    /// FEAT-9b; optional so files saved before it decode as "no sudo".
+    var sudo: Bool? = nil
 
     func info(password: String?) -> SSHConnectionInfo {
         SSHConnectionInfo(host: host, user: user, port: port, password: password, initialPath: initialPath,
-                          identityFile: identityFile, jumpHost: jumpHost)
+                          identityFile: identityFile, jumpHost: jumpHost, sudo: sudo ?? false)
     }
 
     /// Same value as `SSHProvider.endpointID`, so bookmarks made while connected match.

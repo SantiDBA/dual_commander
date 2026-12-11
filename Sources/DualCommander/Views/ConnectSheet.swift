@@ -12,6 +12,7 @@ struct ConnectSheet: View {
     @State private var path = ""
     @State private var identity = ""
     @State private var jump = ""
+    @State private var sudo = false
     @State private var error: String?
     @State private var connecting = false
     @State private var saveIt = false
@@ -39,6 +40,8 @@ struct ConnectSheet: View {
                 TextField("Start path", text: $path, prompt: Text("home directory"))
                 IdentityFileField(path: $identity)
                 TextField("Jump host", text: $jump, prompt: Text("[user@]host[:port], keys / agent only"))
+                Toggle("Use sudo (passwordless sudo -n only)", isOn: $sudo)
+                    .help("Runs every command and the sftp server as root through sudo -n. Needs NOPASSWD in sudoers; a password is never sent.")
                 Toggle("Save connection", isOn: $saveIt)
                 if saveIt {
                     TextField("Name", text: $name, prompt: Text(host.isEmpty ? "shown in the pane menu" : host))
@@ -84,7 +87,7 @@ struct ConnectSheet: View {
         }
         let info = SSHConnectionInfo(host: h, user: trimmed(user), port: trimmed(port).flatMap(Int.init),
                                      password: password.isEmpty ? nil : password, initialPath: trimmed(path),
-                                     identityFile: trimmed(identity), jumpHost: trimmed(jump))
+                                     identityFile: trimmed(identity), jumpHost: trimmed(jump), sudo: sudo)
         connecting = true
         error = nil
         Task {

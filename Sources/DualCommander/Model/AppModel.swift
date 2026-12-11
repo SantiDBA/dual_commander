@@ -476,7 +476,8 @@ final class AppModel {
             name: name.isEmpty ? info.display : name, host: info.host, user: info.user, port: info.port,
             initialPath: info.initialPath, hasPassword: password != nil,
             identityFile: info.identityFile.flatMap { $0.isEmpty ? nil : $0 },
-            jumpHost: info.jumpHost.flatMap { $0.isEmpty ? nil : $0 }))
+            jumpHost: info.jumpHost.flatMap { $0.isEmpty ? nil : $0 },
+            sudo: info.sudo ? true : nil))
         do {
             if let password { try keychain.setPassword(password, account: c.id.uuidString) }
             else { keychain.delete(account: c.id.uuidString) }

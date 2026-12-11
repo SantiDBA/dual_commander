@@ -10,6 +10,8 @@ struct SSHConnectionInfo: Hashable, Sendable {
     var identityFile: String?
     /// `[user@]host[:port]` reached first; the connection is tunnelled through it (`-W`).
     var jumpHost: String?
+    /// FEAT-9b: run every command and the sftp server through `sudo -n` (passwordless only).
+    var sudo = false
 
     var display: String {
         var s = host
@@ -121,20 +123,26 @@ actor SSHProvider: FileSystemProvider {
     private static let sftp = "/usr/bin/sftp"
 
     nonisolated static func endpointID(for info: SSHConnectionInfo) -> String {
-        "ssh://\(info.user ?? "")@\(info.host):\(info.port ?? 22)"
+        "ssh://\(info.user ?? "")@\(info.host):\(info.port ?? 22)" + (info.sudo ? "?sudo" : "")
     }
+
+    /// The sudo program on the remote host (tests point it at a stub).
+    private let sudoCommand: String
+    /// The remote sftp-server path, found once sudo is known to work without a password.
+    private var sudoSftpServer: String?
 
     /// known_hosts override (tests); nil = the user's ssh configuration.
     private let knownHostsFile: String?
     private let trustHostKey: HostKeyTrust?
 
     init(_ info: SSHConnectionInfo, controlDirectory: URL? = nil,
-         knownHostsFile: String? = nil, trustHostKey: HostKeyTrust? = nil) {
+         knownHostsFile: String? = nil, trustHostKey: HostKeyTrust? = nil, sudoCommand: String = "sudo") {
         self.info = info
+        self.sudoCommand = sudoCommand
         self.knownHostsFile = knownHostsFile
         self.trustHostKey = trustHostKey
         self.endpointID = Self.endpointID(for: info)
-        self.title = info.display
+        self.title = info.display + (info.sudo ? " (sudo)" : "")
         self.controlDirectory = controlDirectory ?? Self.makeControlDirectoryURL()
         self.controlPath = self.controlDirectory.appendingPathComponent("m.sock").path
     }
@@ -263,6 +271,36 @@ actor SSHProvider: FileSystemProvider {
         defer { connecting = nil }
         try await t.value
         everConnected = true
+        if info.sudo && sudoSftpServer == nil { try await probeSudo() }
+    }
+
+    /// FEAT-9b: checks that `sudo -n` works (never answering a password prompt) and finds the
+    /// sftp-server to run under it.
+    private func probeSudo() async throws {
+        let find = "for p in /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server "
+            + "/usr/libexec/sftp-server /usr/lib/ssh/sftp-server /usr/lib/sftp-server "
+            + "/usr/local/libexec/sftp-server; do [ -x \"$p\" ] && { echo \"$p\"; exit 0; }; done; exit 0"
+        remoteCommandCount += 1
+        let r = try await Shell.run(Self.ssh, muxOptions + ["--", info.host, sudoWrapped(find)])
+        try checkLost(r)
+        guard r.status == 0 else {
+            let detail = r.stderrTrimmed
+            let needsPassword = detail.range(of: "password", options: .caseInsensitive) != nil
+                || detail.range(of: "terminal is required", options: .caseInsensitive) != nil
+            if needsPassword {
+                throw AppError("sudo on \(info.display) asks for a password. Dual Commander only supports passwordless sudo (NOPASSWD in sudoers); turn off “Use sudo” or allow it without a password.\n\(detail)")
+            }
+            throw AppError("sudo -n failed on \(info.display) (status \(r.status)). Only passwordless sudo (NOPASSWD) is supported.\n\(detail)")
+        }
+        guard let server = r.stdoutString.split(separator: "\n").last.map(String.init), server.hasPrefix("/") else {
+            throw AppError("No sftp-server found on \(info.display), so files cannot be transferred with sudo.")
+        }
+        sudoSftpServer = server
+    }
+
+    /// `command` as given, or run by sh under `sudo -n` when the connection uses sudo.
+    private func sudoWrapped(_ command: String) -> String {
+        info.sudo ? "\(sudoCommand) -n -- sh -c \(sq(command))" : command
     }
 
     private func connectionDropped() -> ConnectionLostError {
@@ -453,7 +491,7 @@ actor SSHProvider: FileSystemProvider {
     private func runRemote(_ command: String, input: Data? = nil) async throws -> ProcessResult {
         try await ensureMaster()
         remoteCommandCount += 1
-        let r = try await Shell.run(Self.ssh, muxOptions + ["--", info.host, command], input: input)
+        let r = try await Shell.run(Self.ssh, muxOptions + ["--", info.host, sudoWrapped(command)], input: input)
         try checkLost(r)
         return r
     }
@@ -471,7 +509,9 @@ actor SSHProvider: FileSystemProvider {
         try await ensureMaster()
         remoteCommandCount += 1
         let input = commands.joined(separator: "\n") + "\n"
-        let r = try await Shell.run(Self.sftp, muxOptions + ["-b", "-", "--", info.host],
+        // A -s value containing "/" is run as the server command instead of a subsystem.
+        let server = info.sudo ? ["-s", "\(sudoCommand) -n \(sq(sudoSftpServer ?? "/usr/libexec/sftp-server"))"] : []
+        let r = try await Shell.run(Self.sftp, muxOptions + server + ["-b", "-", "--", info.host],
                                     input: Data(input.utf8))
         try checkLost(r)
         guard r.status == 0 else {
@@ -784,7 +824,7 @@ actor SSHProvider: FileSystemProvider {
     func streamCommand(_ command: String) async throws -> (String, [String]) {
         try await ensureMaster()
         remoteCommandCount += 1
-        return (Self.ssh, muxOptions + ["--", info.host, "sh -c \(sq(command))"])
+        return (Self.ssh, muxOptions + ["--", info.host, info.sudo ? sudoWrapped(command) : "sh -c \(sq(command))"])
     }
 
     /// Streams `name` from `sourceDir` on `src` into `destDir` here, tar to tar, without a

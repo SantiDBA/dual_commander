@@ -102,6 +102,7 @@ struct ContentView: View {
         .sheet(item: Binding(get: { model.syncRequest }, set: { if $0 == nil { model.cancelSync() } })) { r in
             SyncSheet(request: r)
         }
+        .searchSheet(model)
         .externalConflictPrompt(model)
         .alert("Compare Folders", isPresented: Binding(
             get: { model.compareMessage != nil },
@@ -217,6 +218,13 @@ struct FunctionBar: View {
 }
 
 extension View {
+    /// FEAT-4: the Find Files sheet.
+    func searchSheet(_ model: AppModel) -> some View {
+        sheet(item: Binding(get: { model.searchRequest }, set: { if $0 == nil { model.closeSearch() } })) { r in
+            SearchSheet(request: r)
+        }
+    }
+
     /// FEAT-3: an external edit whose server copy changed since it was downloaded.
     func externalConflictPrompt(_ model: AppModel) -> some View {
         alert("“\(model.externalConflict?.name ?? "")” changed on the server", isPresented: Binding(

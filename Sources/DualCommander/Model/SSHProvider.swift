@@ -600,6 +600,15 @@ actor SSHProvider: FileSystemProvider {
     }
 
     /// Sum of regular-file sizes under `path` (symlinks not followed); 0 if missing.
+    /// FEAT-4: recursive search with one remote `find`. Its exit status is ignored: an
+    /// unreadable subfolder makes find fail but still yields every other match. Cancelling
+    /// the task terminates the ssh client.
+    func search(in dir: String, _ query: SearchQuery, maxHits: Int) async throws -> SearchResult {
+        let r = try await runRemote(FileSearch.remoteCommand(in: dir, query, quote: sq))
+        try Task.checkCancellation()
+        return FileSearch.parseRemote(r.stdout, in: dir, contentSearch: !query.contentText.isEmpty, maxHits: maxHits)
+    }
+
     func treeSize(_ path: String) async throws -> Int64 {
         try await treeSizes([path])[0]
     }

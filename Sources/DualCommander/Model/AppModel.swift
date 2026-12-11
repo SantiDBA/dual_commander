@@ -766,6 +766,73 @@ final class AppModel {
         release(edit.provider)
     }
 
+    // MARK: Search (FEAT-4)
+
+    struct SearchRequest: Identifiable {
+        enum State { case idle, searching, done(SearchResult), failed(String) }
+        let id = UUID()
+        let side: Side
+        let provider: any FileSystemProvider
+        let dir: String
+        var query = SearchQuery(name: "")
+        var state: State = .idle
+        var isSearching: Bool { if case .searching = state { return true }; return false }
+    }
+
+    var searchRequest: SearchRequest?
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
+
+    /// Opens the search sheet on the active pane's folder.
+    func requestSearch() {
+        let pane = activePane
+        searchRequest = SearchRequest(side: active, provider: pane.provider, dir: pane.path)
+    }
+
+    func startSearch(_ query: SearchQuery) {
+        guard var r = searchRequest else { return }
+        searchTask?.cancel()
+        r.query = query
+        r.state = .searching
+        searchRequest = r
+        let id = r.id, provider = r.provider, dir = r.dir
+        searchTask = Task { [weak self] in
+            let state: SearchRequest.State
+            do {
+                state = .done(try await FileSearch.search(provider, in: dir, query))
+            } catch {
+                state = .failed(error.localizedDescription)
+            }
+            guard !Task.isCancelled, let self, self.searchRequest?.id == id else { return }
+            self.searchRequest?.state = state
+        }
+    }
+
+    /// Stops a running search; the query stays for another try.
+    func cancelSearchRun() {
+        searchTask?.cancel()
+        searchTask = nil
+        if searchRequest?.isSearching == true { searchRequest?.state = .idle }
+    }
+
+    func closeSearch() {
+        cancelSearchRun()
+        searchRequest = nil
+    }
+
+    /// Shows a hit in the pane the search ran from: opens its folder and selects it.
+    func goToSearchHit(_ hit: SearchHit) async {
+        guard let r = searchRequest else { return }
+        let pane = pane(r.side)
+        guard PaneModel.same(pane.provider, r.provider) else {
+            errorMessage = "That pane now shows another location."
+            return
+        }
+        closeSearch()
+        if hit.isHidden && !pane.showHidden { pane.showHidden = true }
+        active = r.side
+        await pane.navigate(to: PathUtil.parent(hit.path), select: PathUtil.normalize(hit.path))
+    }
+
     func revealInFinder(_ item: FileItem) {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])
     }

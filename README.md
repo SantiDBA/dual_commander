@@ -38,6 +38,7 @@ Requires macOS 14+ and the Xcode command-line tools. No third-party dependencies
 | ⌘T | New tab in the active pane, on the same folder and connection |
 | ⌘W | Close the active pane's tab (the window when it has a single tab) |
 | ⇧⌘] / ⇧⌘[ | Next / previous tab of the active pane |
+| ⇧⌘F | Find files by name and/or contents in the active pane's folder and its subfolders |
 | ⇧⌘C | Compare the two panes' folders (marks what differs) |
 | ⌥⌘S | Synchronize the two panes' folders |
 | Esc | Cancel the running copy/move/download |
@@ -133,6 +134,21 @@ F4 opens the selected file in a plain-text editor window; ⌘S saves it back, lo
 - Scripts and executables open in the default plain-text editor instead of their default app, so
   editing never runs them. Local files open in place (nothing to upload). Files over 50 MB are refused.
 
+## Find files (⇧⌘F)
+
+Commander › Find Files… searches the active pane's folder and everything below it.
+
+- Name: case-insensitive; plain text matches anywhere in the name, `*`, `?` and `[…]` make it a glob
+  (`*.log`). Empty matches every name.
+- Containing (optional): only regular files that contain the text (ASCII letters ignore case) are
+  listed; binary files (a NUL byte in the first 8 KB) are skipped.
+- Hidden items, and everything inside hidden folders, are skipped unless "Include hidden" is on.
+  Symlinks are never followed; local packages (apps, bundles) are matched by name but not entered.
+- Remote panes run one `find` (plus `grep -lIF` for contents) over the existing SSH connection; the
+  name and text are quoted, never interpreted by the shell. Stop terminates it.
+- At most 2000 matches are listed. Double-click a match, or Show in Pane, to open its folder in the
+  pane with the match selected.
+
 ## Tests
 
 ```bash
@@ -169,6 +185,7 @@ scripts/test_sshd.sh stop
 - The GNU `stat -c` path used by the editor's change check has only been exercised in code review (the BSD `stat -f` path is tested).
 - The GNU `find` listing/size paths have only been exercised in code review, not against a live Linux host (the `perl` fallbacks are tested).
 - Remote rows cannot be dragged out to Finder yet (no file promises); drop them on a local pane instead.
+- Find Files collects every match before listing them, and unreadable remote folders are skipped silently. Remote content search ignores case the way the host's `grep -i` does, which may also fold non-ASCII letters.
 - UI is English-only (no localization yet).
 - Edit Externally watches only while the app runs; a save made after quitting, or after Stop Watching, is not uploaded. Two saves within the server's 1 s time resolution are told apart by the local copy, but a server-side change that keeps the size and the same second is not detected.
 - Sync compares by size and time only (no checksums); if both directions of a sync have failures, the error sheet shows the right → left ones.
@@ -176,7 +193,6 @@ scripts/test_sshd.sh stop
 
 ## Roadmap ideas
 
-- Search / filter in the current folder
 - Permissions (chmod) / owner editor, file info panel
 - Directory size calculation
 - Spanish localization

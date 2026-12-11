@@ -131,6 +131,8 @@ struct CommanderCommands: Commands {
                 .keyboardShortcut("l", modifiers: .command)
             Button("Filter…") { model.focusFilter = model.active }
                 .keyboardShortcut("f", modifiers: .command)
+            Button("Find Files…") { model.requestSearch() }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
             Button("Switch Pane") { model.switchPane() }
                 .keyboardShortcut("\t", modifiers: .control)
             Divider()

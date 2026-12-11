@@ -168,6 +168,7 @@ struct PaneView: View {
             bookmarkItems
             Divider()
             Button("Connect SFTP…") { model.connectSide = pane.side }
+            Button("Connect S3…") { model.beginConnectS3(side: pane.side) }
             if !model.saved.connections.isEmpty {
                 Section("Saved connections") {
                     ForEach(model.saved.connections) { c in

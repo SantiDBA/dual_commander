@@ -136,6 +136,9 @@ final class AppModel {
         SSHProvider($0, trustHostKey: $1)
     }
 
+    /// Builds the S3 provider for a connect; tests point it at the fake S3 server.
+    @ObservationIgnored var makeS3Provider: @MainActor (S3ConnectionInfo) -> S3Provider = { S3Provider($0) }
+
     /// Saved SFTP connections and folder bookmarks (passwords live in the Keychain).
     private(set) var saved = SavedState()
     private let store: ConnectionStore
@@ -209,6 +212,10 @@ final class AppModel {
             run("Connecting to \(host)…", lane: .connect) { [self] in
                 try await connect(pane: pane, info: SSHConnectionInfo(host: host, initialPath: path),
                                   activate: false, reuse: true)
+            }
+        case .s3(let info, let path):
+            run("Connecting to S3…", lane: .connect) { [self] in
+                try await connectS3(pane: pane, info: info, path: path, activate: false)
             }
         case .local, .localHome:
             break
@@ -431,6 +438,27 @@ final class AppModel {
         return nil
     }
 
+    /// FEAT-9a: points a tab at S3. The first listing proves the CLI, the credentials and the
+    /// endpoint work before the pane switches; `path` (session restore) opens that folder.
+    func connectS3(side: Side, info: S3ConnectionInfo, activate: Bool = true) async throws {
+        try await connectS3(pane: pane(side), info: info, path: nil, activate: activate)
+    }
+
+    func connectS3(pane target: PaneModel, info: S3ConnectionInfo, path: String?, activate: Bool = true) async throws {
+        try info.validate()
+        let p = makeS3Provider(info)
+        let home = try await p.homeDirectory()
+        _ = try await p.list(home)
+        guard allPanes.contains(where: { $0 === target }) else { return }
+        await target.setProvider(p, home: home, initialPath: path)
+        if activate { active = target.side }
+    }
+
+    /// The sheet's request; drives the Connect S3 sheet.
+    var s3ConnectSide: Side?
+
+    func beginConnectS3(side: Side) { s3ConnectSide = side }
+
     func quickConnect(side: Side, host: String) {
         let target = pane(side)
         run("Connecting to \(host)…", lane: .connect) { [self] in
@@ -558,7 +586,7 @@ final class AppModel {
             Task { await pane.navigate(to: item.path) }
         } else if !item.isDirectory && !item.isSymlink && ArchiveProvider.isArchive(item.name) {
             enterArchive(item, in: pane)
-        } else if pane.provider is SSHProvider || pane.provider is ArchiveProvider {
+        } else if pane.provider is any RemoteTransferring || pane.provider is ArchiveProvider {
             if OpenSafety.isRisky(name: item.name, permissions: item.permissions) {
                 riskyOpen = (item, pane.provider)
             } else {
@@ -606,8 +634,8 @@ final class AppModel {
         let dir = try TempFiles.shared.makeOpenDirectory()
         let local = dir.appendingPathComponent(item.name)
         switch provider {
-        case let ssh as SSHProvider:
-            try await ssh.download(item.path, to: local.path)
+        case let remote as any RemoteTransferring:
+            try await remote.download(item.path, to: local.path)
             try Quarantine.mark(local)
         case let a as ArchiveProvider:
             let stage = try TempFiles.shared.makeStageDirectory()
@@ -656,7 +684,7 @@ final class AppModel {
     /// inside another archive, are browsed from a private local copy removed on leaving.
     func enterArchive(_ item: FileItem, in pane: PaneModel) {
         let provider = pane.provider
-        if provider is SSHProvider, item.size > archiveMaxRemoteBytes {
+        if provider is any RemoteTransferring, item.size > archiveMaxRemoteBytes {
             errorMessage = "Archives on a server are browsed up to "
                 + ByteCountFormatter.string(fromByteCount: archiveMaxRemoteBytes, countStyle: .file) + "."
             return
@@ -666,11 +694,11 @@ final class AppModel {
             switch provider {
             case is LocalProvider:
                 archive = try await ArchiveProvider.open(item.path)
-            case let ssh as SSHProvider:
+            case let remote as any RemoteTransferring:
                 let dir = try TempFiles.shared.makeStageDirectory()
                 do {
                     let local = dir.appendingPathComponent(item.name).path
-                    try await ssh.download(item.path, to: local)
+                    try await remote.download(item.path, to: local)
                     archive = try await ArchiveProvider.open(local, quarantined: true, ownedDirectory: dir)
                 } catch { try? FileManager.default.removeItem(at: dir); throw error }
             case let outer as ArchiveProvider:
@@ -763,7 +791,7 @@ final class AppModel {
             return
         }
         let textOnly = OpenSafety.isRisky(name: item.name, permissions: item.permissions)
-        guard let ssh = pane.provider as? SSHProvider else {
+        guard let ssh = pane.provider as? any RemoteTransferring else {
             externalOpener(URL(fileURLWithPath: item.path), textOnly)
             return
         }
@@ -1056,7 +1084,7 @@ final class AppModel {
             return
         }
         let provider = pane.provider
-        guard provider is SSHProvider || provider is ArchiveProvider else { return }
+        guard provider is any RemoteTransferring || provider is ArchiveProvider else { return }
         let limit = quickLookMaxRemoteBytes
         let files = items.filter { !$0.isDirectory && $0.size <= limit }
         guard !files.isEmpty else {

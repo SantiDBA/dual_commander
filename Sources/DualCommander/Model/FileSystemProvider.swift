@@ -59,12 +59,24 @@ struct FileStamp: Equatable, Sendable {
     var mtime: Int64
 }
 
+/// A remote provider that moves whole trees to and from the local disk (SFTP, S3).
+protocol RemoteTransferring: FileSystemProvider {
+    func download(_ remotePath: String, to localPath: String) async throws
+    func upload(_ localPath: String, to remotePath: String) async throws
+    func treeSize(_ path: String) async throws -> Int64
+    func treeSummary(_ paths: [String]) async throws -> TreeSummary
+    func treeSizes(_ paths: [String]) async throws -> [Int64]
+}
+
+extension SSHProvider: RemoteTransferring {}
+extension S3Provider: RemoteTransferring {}
+
 enum Transfer {
     /// Bytes a transfer of `item` will move (regular files under it; symlinks count as 0).
     static func size(of item: FileItem, in provider: any FileSystemProvider) async throws -> Int64 {
         if item.isSymlink { return 0 }
         if !item.isDirectory { return item.size }
-        if let ssh = provider as? SSHProvider { return try await ssh.treeSize(item.path) }
+        if let remote = provider as? any RemoteTransferring { return try await remote.treeSize(item.path) }
         if let a = provider as? ArchiveProvider { return a.treeSize(item.path) }
         let path = item.path
         return await Task.detached { LocalCopier.treeSize(path) }.value
@@ -73,14 +85,14 @@ enum Transfer {
     /// Recursive files, folders and bytes covered by `items`.
     static func summary(of items: [FileItem], in provider: any FileSystemProvider) async throws -> TreeSummary {
         let paths = items.map(\.path)
-        if let ssh = provider as? SSHProvider { return try await ssh.treeSummary(paths) }
+        if let remote = provider as? any RemoteTransferring { return try await remote.treeSummary(paths) }
         if let a = provider as? ArchiveProvider { return a.treeSummary(paths) }
         return await Task.detached { LocalCopier.treeSummary(paths) }.value
     }
 
     /// Sizes of several items, in order. Remote directory trees are sized in one round trip.
     static func sizes(of items: [FileItem], in provider: any FileSystemProvider) async throws -> [Int64] {
-        guard let ssh = provider as? SSHProvider else {
+        guard let remote = provider as? any RemoteTransferring else {
             var out: [Int64] = []
             for item in items {
                 try Task.checkCancellation()
@@ -91,7 +103,7 @@ enum Transfer {
         var out = items.map { $0.isSymlink || $0.isDirectory ? 0 : $0.size }
         let trees = items.indices.filter { items[$0].isDirectory && !items[$0].isSymlink }
         guard !trees.isEmpty else { return out }
-        let sizes = try await ssh.treeSizes(trees.map { items[$0].path })
+        let sizes = try await remote.treeSizes(trees.map { items[$0].path })
         for (i, n) in zip(trees, sizes) { out[i] = n }
         return out
     }
@@ -126,6 +138,16 @@ enum Transfer {
                               progress: progress)
             return
         }
+        if let s = src as? S3Provider, let d = dst as? S3Provider, s.accountID == d.accountID {
+            // Same credentials and service: S3 copies on the server, across buckets too.
+            let dir = item.isDirectory && !item.isSymlink
+            try await polling(progress, schedule: sampleSchedule(remote: true, directory: dir),
+                              sample: remoteSampler(d, destination, directory: dir)) {
+                if move { try await s.rename(item.path, to: destination) }
+                else { try await s.copyWithin(item.path, to: destination) }
+            }
+            return
+        }
         if src.endpointID == dst.endpointID {
             switch src {
             case is LocalProvider:
@@ -147,14 +169,14 @@ enum Transfer {
         }
 
         switch (src, dst) {
-        case (let s as SSHProvider, is LocalProvider):
+        case (let s as any RemoteTransferring, is LocalProvider):
             try await polling(progress, schedule: sampleSchedule(remote: false, directory: item.isDirectory),
                               sample: { localSize(destination) }) {
                 try await s.download(item.path, to: destination)
             }
             // Files from a server are untrusted: Gatekeeper checks them before they run.
             try Quarantine.mark(URL(fileURLWithPath: destination))
-        case (is LocalProvider, let d as SSHProvider):
+        case (is LocalProvider, let d as any RemoteTransferring):
             let dir = item.isDirectory && !item.isSymlink
             try await polling(progress, schedule: sampleSchedule(remote: true, directory: dir),
                               sample: remoteSampler(d, destination, directory: dir)) {
@@ -169,8 +191,8 @@ enum Transfer {
                 try await d.receiveStream(of: item.name, in: PathUtil.parent(item.path), from: s,
                                           into: PathUtil.parent(destination))
             }
-        case (let s as SSHProvider, let d as SSHProvider):
-            // No tar on one side (or a renamed target): stage through a local temp directory.
+        case (let s as any RemoteTransferring, let d as any RemoteTransferring):
+            // Different services, or no tar on one side (or a renamed target): stage through a local temp directory.
             // Each leg is half the bar.
             let stage = try TempFiles.shared.makeStageDirectory()
             defer { try? FileManager.default.removeItem(at: stage) }
@@ -202,12 +224,12 @@ enum Transfer {
                                 to dst: any FileSystemProvider, destination: String, move: Bool,
                                 progress: TransferProgress) async throws {
         if move { throw AppError("“\(a.title)” is read-only: copy instead of moving.") }
-        guard dst is LocalProvider || dst is SSHProvider else {
+        guard dst is LocalProvider || dst is any RemoteTransferring else {
             throw AppError("Unsupported transfer between \(a.title) and \(dst.title)")
         }
         let stage = try TempFiles.shared.makeStageDirectory()
         defer { try? FileManager.default.removeItem(at: stage) }
-        let upload = dst is SSHProvider
+        let upload = dst is any RemoteTransferring
         let staged = stage.appendingPathComponent(String(PathUtil.normalize(item.path).dropFirst())).path
         var local = ""
         try await polling(progress, schedule: sampleSchedule(remote: false, directory: item.isDirectory),
@@ -215,7 +237,7 @@ enum Transfer {
             local = try await a.extract(item.path, into: stage.path)
         }
         if a.quarantined { try Quarantine.mark(URL(fileURLWithPath: local)) }
-        if let d = dst as? SSHProvider {
+        if let d = dst as? any RemoteTransferring {
             let dir = item.isDirectory && !item.isSymlink
             try await polling(progress, schedule: sampleSchedule(remote: true, directory: dir),
                               sample: remoteSampler(d, destination, directory: dir),
@@ -264,7 +286,7 @@ enum Transfer {
     }
 
     /// Polls the size of `path` on a remote host as cheaply as its kind allows.
-    private static func remoteSampler(_ ssh: SSHProvider, _ path: String,
+    private static func remoteSampler(_ ssh: any RemoteTransferring, _ path: String,
                                       directory: Bool) -> @Sendable () async -> Int64? {
         switch sampleKind(remote: true, directory: directory) {
         case .stat: return { try? await ssh.fileStamp(path).size }

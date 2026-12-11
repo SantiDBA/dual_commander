@@ -1,7 +1,7 @@
 # Dual Commander
 
 A two-pane (Norton Commander–style) file manager for macOS, written in SwiftUI.
-Each pane can browse the local disk or a remote host over SSH/SFTP.
+Each pane can browse the local disk, a remote host over SSH/SFTP, or Amazon S3 (or an S3-compatible store).
 
 ## Build & run
 
@@ -36,6 +36,7 @@ Requires macOS 14+ and the Xcode command-line tools. No third-party dependencies
 | ⌘R | Refresh |
 | ⌘⇧. | Toggle hidden files |
 | ⌘K | Connect active pane via SFTP |
+| ⇧⌘K | Connect active pane to S3 |
 | ⌘D | Bookmark the active pane's folder |
 | ⌘T | New tab in the active pane, on the same folder and connection |
 | ⌘W | Close the active pane's tab (the window when it has a single tab) |
@@ -61,6 +62,23 @@ connection per pane is opened and every listing/command/transfer is multiplexed 
 - Unknown host keys are accepted on first connect (`StrictHostKeyChecking=accept-new`); changed keys are rejected.
 - Listing uses GNU `find -printf`; hosts without it (macOS/BSD) fall back to `perl`.
 - Copy/move between two different hosts is staged through a local temp directory.
+
+## S3
+
+Connect S3… (⇧⌘K, or the pane's source menu) points a pane at Amazon S3 or an S3-compatible
+endpoint (MinIO and the like) through the `aws` CLI (`brew install awscli`).
+
+- Credentials stay with the CLI: pick a profile from `~/.aws/config` / `~/.aws/credentials` (or leave
+  it empty for the default chain: env, SSO, instance role). The app never asks for or stores keys.
+- Region and Endpoint URL are optional (path-style endpoints, `http(s)://` only). Profile, region,
+  bucket and endpoint are validated before they reach the CLI, so none can be read as an option.
+- The root lists the buckets. When listing buckets is denied, give a Bucket and the pane opens there.
+- Folders are key prefixes. New Folder writes a `name/` marker object, so empty folders survive;
+  copies, moves and downloads keep the markers. Buckets are never created or deleted.
+- F5/F6 between S3 and local or SFTP panes download/upload (remote ↔ remote is staged locally);
+  between two S3 panes of the same profile/endpoint the copy stays server-side (`aws s3 cp/mv`).
+- F3, F4, ⇧F4, Quick Look, rename, delete (permanent) and Multi-Rename work. Get Info, Find Files
+  and Open in Terminal are not available on S3. The pane is restored with the session.
 
 ## Tabs
 
@@ -219,6 +237,9 @@ swift test                                   # now also runs the SSH integration
 scripts/test_sshd.sh stop
 ```
 
+The S3 tests run the real `aws` CLI against `scripts/fake_s3.py` (a standard-library fake on
+127.0.0.1) with dummy credentials in a throwaway config; they are skipped when `aws` is not installed.
+
 ## Architecture
 
 - `Model/FileSystemProvider.swift` — provider protocol + `Transfer` (copy/move with progress, polling, cancel cleanup)
@@ -232,6 +253,7 @@ scripts/test_sshd.sh stop
 - `Model/BulkRename.swift` — Multi-Rename: rule (mask, find/replace, case), preview checks, two-phase rename with undo
 - `Model/Terminal.swift` — Open in Terminal: quoting, remote `cd` command, self-deleting ssh script
 - `Model/SSHProvider.swift` — SSH/SFTP provider (actor), process runner, `~/.ssh/config` host list
+- `Model/S3Provider.swift` — S3 provider over the `aws` CLI (prefix folders, markers, server-side copies), profile list
 - `Model/PaneModel.swift`, `Model/AppModel.swift` — pane state and file operations
 - `Views/` — SwiftUI panes, function bar, SFTP connect sheet, `ViewerView` (F3 window), `EditorView` (F4 window, close guard)
 
@@ -255,6 +277,7 @@ scripts/test_sshd.sh stop
 - Open in Terminal always uses Terminal.app, and the remote `cd … || …; exec "$SHELL" -l` line needs a POSIX-like login shell on the server (fish or csh may not run it).
 - Edit Externally watches only while the app runs; a save made after quitting, or after Stop Watching, is not uploaded. Two saves within the server's 1 s time resolution are told apart by the local copy, but a server-side change that keeps the size and the same second is not detected.
 - Sync compares by size and time only (no checksums); if both directions of a sync have failures, the error sheet shows the right → left ones.
+- S3 progress is sampled from the destination (like SFTP); a rename or move of an S3 folder copies then deletes every key, so it is not atomic and costs one request per object. No versioning, ACL, storage-class or multipart-resume controls.
 - macOS asks for folder-access permission (Desktop, Documents, Downloads…) the first time a pane opens them.
 
 ## Roadmap ideas

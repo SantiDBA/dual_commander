@@ -859,8 +859,10 @@ enum Shell {
     /// Nothing blocks a thread while the process runs: output arrives through readability
     /// handlers, input is written as the pipe accepts it, and exit through the termination
     /// handler. Many concurrent commands therefore never exhaust the GCD thread pool.
-    static func run(_ executable: String, _ args: [String], input: Data? = nil) async throws -> ProcessResult {
-        try await run(executable, args, stdin: input.map(Input.data) ?? .none, stdout: nil)
+    /// `environment` replaces the inherited environment when given (nil inherits it).
+    static func run(_ executable: String, _ args: [String], input: Data? = nil,
+                    environment: [String: String]? = nil) async throws -> ProcessResult {
+        try await run(executable, args, stdin: input.map(Input.data) ?? .none, stdout: nil, environment: environment)
     }
 
     /// Runs `a | b` (`a`'s stdout feeds `b`'s stdin). Cancelling the calling task terminates
@@ -875,11 +877,12 @@ enum Shell {
     enum Input { case none, data(Data), pipe(Pipe) }
 
     private static func run(_ executable: String, _ args: [String], stdin: Input,
-                            stdout redirect: Pipe?) async throws -> ProcessResult {
+                            stdout redirect: Pipe?, environment: [String: String]? = nil) async throws -> ProcessResult {
         try Task.checkCancellation()
         let p = Process()
         p.executableURL = URL(fileURLWithPath: executable)
         p.arguments = args
+        if let environment { p.environment = environment }
         let result: ProcessResult = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { cont in
                 let run = Collector(cont, streams: redirect == nil ? 2 : 1)

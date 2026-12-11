@@ -51,6 +51,7 @@ enum PaneRestore: Equatable {
     case saved(SavedConnection, String)
     /// A `~/.ssh/config` host alias.
     case sshHost(String, String)
+    case s3(S3ConnectionInfo, String)
 }
 
 enum RestorePlan {
@@ -61,6 +62,10 @@ enum RestorePlan {
         if let c = saved.first(where: { $0.endpointID == p.endpoint }) { return .saved(c, p.path) }
         if let host = sshHosts.first(where: { SSHProvider.endpointID(for: SSHConnectionInfo(host: $0)) == p.endpoint }) {
             return .sshHost(host, p.path)
+        }
+        // The session file is data: an S3 entry is reopened only when every value is still safe.
+        if let info = S3Provider.info(fromEndpointID: p.endpoint), (try? info.validate()) != nil {
+            return .s3(info, p.path)
         }
         return .localHome
     }

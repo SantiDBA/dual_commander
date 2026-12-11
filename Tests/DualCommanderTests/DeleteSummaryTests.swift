@@ -122,4 +122,16 @@ final class DeleteSummaryTests: XCTestCase {
         XCTAssertFalse(fm.fileExists(atPath: p("c.txt")))
         XCTAssertEqual(m.deleteSummary, .counting, "reset for the next request")
     }
+
+    /// Found driving the app: an `.alert` freezes its message at presentation, so the total
+    /// never replaced "Counting…". The confirmation must stay a view that observes the model.
+    func testConfirmationIsNotAFrozenAlert() throws {
+        let views = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../Sources/DualCommander/Views").standardized
+        let content = try String(contentsOf: views.appendingPathComponent("ContentView.swift"), encoding: .utf8)
+        XCTAssertFalse(content.contains(".alert(model.deleteTitle"))
+        XCTAssertTrue(content.contains("DeleteConfirmSheet()"))
+        let sheet = try String(contentsOf: views.appendingPathComponent("DeleteConfirmSheet.swift"), encoding: .utf8)
+        XCTAssertTrue(sheet.contains("model.deleteMessage"))
+    }
 }

@@ -99,16 +99,8 @@ struct ContentView: View {
         } message: {
             Text("Case-insensitive; separate several patterns with ;")
         }
-        .alert(model.deleteTitle, isPresented: $model.showDeleteConfirm) {
-            if model.activePane.provider.isRemote {
-                Button("Delete Permanently", role: .destructive) { model.confirmDelete(toTrash: false) }
-            } else {
-                Button("Move to Trash", role: .destructive) { model.confirmDelete(toTrash: true) }
-                Button("Delete Permanently", role: .destructive) { model.confirmDelete(toTrash: false) }
-            }
-            Button("Cancel", role: .cancel) { model.cancelDelete() }
-        } message: {
-            Text(model.deleteMessage)
+        .sheet(isPresented: $model.showDeleteConfirm) {
+            DeleteConfirmSheet()
         }
         .sheet(item: Binding(get: { model.conflictQuestion },
                              set: { if $0 == nil { model.answerConflict(nil) } })) { q in
